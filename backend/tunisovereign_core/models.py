@@ -6,24 +6,24 @@ from django.db.models import F, Q
 
 class StakeholderUser(AbstractUser):
     class Role(models.TextChoices):
-        HOSPITAL_STAFF = "HOSPITAL_STAFF", "Hospital Staff (ER nurse / doctor / pharmacist)"
-        CNAM_AUDITOR = "CNAM_AUDITOR", "CNAM / Regional Health Auditor"
-        MINISTRY_ADMIN = "MINISTRY_ADMIN", "Ministry of Health / National Admin"
+        PROSUMER = "PROSUMER", "Prosumer (farm / SME / pump owner)"
+        STEG_AUDITOR = "STEG_AUDITOR", "STEG / Regional Energy Auditor"
+        GRID_ADMIN = "GRID_ADMIN", "National Grid / Ministry Admin"
         AGENT_SERVICE = "AGENT_SERVICE", "Autonomous AI Agent & MCP Service Account"
 
-    role = models.CharField(max_length=24, choices=Role.choices, default=Role.HOSPITAL_STAFF)
-    governorate = models.CharField(max_length=64, db_index=True, default="Tunis")
-    hospital = models.ForeignKey("Hospital", null=True, blank=True, on_delete=models.SET_NULL, related_name="staff")
+    role = models.CharField(max_length=24, choices=Role.choices, default=Role.PROSUMER)
+    governorate = models.CharField(max_length=64, db_index=True, default="Tozeur")
+    microgrid = models.ForeignKey("MicroGrid", null=True, blank=True, on_delete=models.SET_NULL, related_name="members")
     wallet_address = models.CharField(max_length=42, blank=True, null=True)
     preferred_dialect = models.CharField(max_length=16, default="ar-TN")
 
 
-class Hospital(models.Model):
+class MicroGrid(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=120, unique=True)
     governorate = models.CharField(max_length=64, db_index=True)
-    bed_capacity = models.PositiveIntegerField(default=100)
-    cnam_monthly_quota = models.FloatField(help_text="Max CNAM-covered units (claims / doses) per month")
+    feeder_capacity_kw = models.FloatField(help_text="Capacity of the shared feeder line (kW)")
+    daily_export_limit_kwh = models.FloatField(help_text="Max kWh the micro-grid may settle per day")
     contract_address = models.CharField(max_length=42, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -31,20 +31,20 @@ class Hospital(models.Model):
         return f"{self.name} ({self.governorate})"
 
 
-class Ward(models.Model):
-    class WardType(models.TextChoices):
-        ER = "ER", "Emergency Room"
-        ICU = "ICU", "Intensive Care"
-        PEDIATRICS = "PEDIATRICS", "Pediatrics"
-        CARDIOLOGY = "CARDIOLOGY", "Cardiology"
-        PHARMACY = "PHARMACY", "Pharmacy / Medicine Stock"
+class EnergyNode(models.Model):
+    class SiteType(models.TextChoices):
+        FARM = "FARM", "Agrivoltaic farm"
+        SME = "SME", "SME rooftop solar"
+        PUMP = "PUMP", "Irrigation pump station"
 
-    hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="wards")
-    head = models.ForeignKey(StakeholderUser, null=True, blank=True, on_delete=models.SET_NULL, related_name="headed_wards")
-    node_code = models.CharField(max_length=32, unique=True, help_text="e.g. KAS-ER-01")
-    ward_type = models.CharField(max_length=16, choices=WardType.choices)
-    bed_capacity = models.PositiveIntegerField(default=20)
-    is_dispatch_active = models.BooleanField(default=False)
+    microgrid = models.ForeignKey(MicroGrid, on_delete=models.CASCADE, related_name="nodes")
+    owner = models.ForeignKey(StakeholderUser, null=True, blank=True, on_delete=models.SET_NULL, related_name="owned_nodes")
+    node_code = models.CharField(max_length=32, unique=True, help_text="e.g. TOZ-FARM-01")
+    site_type = models.CharField(max_length=16, choices=SiteType.choices)
+    panel_kwp = models.FloatField(default=0.0)
+    battery_kwh = models.FloatField(default=0.0)
+    pump_kw = models.FloatField(default=0.0)
+    is_pump_active = models.BooleanField(default=False)
 
     def __str__(self):
         return self.node_code
@@ -52,13 +52,14 @@ class Ward(models.Model):
 
 class TelemetryReading(models.Model):
     class MetricType(models.TextChoices):
-        ER_ARRIVALS = "ER_ARRIVALS", "ER arrivals per hour"
-        BED_OCC = "BED_OCC", "Bed occupancy (%)"
-        WAIT_MIN = "WAIT_MIN", "Average waiting time (min)"
-        DRUG_STOCK = "DRUG_STOCK", "Medicine stock runway (days)"
-        CLAIMS_RATE = "CLAIMS_RATE", "CNAM claims per hour"
+        GEN_KW = "GEN_KW", "Solar generation (kW)"
+        BATT_SOC = "BATT_SOC", "Battery state of charge (%)"
+        PUMP_KW = "PUMP_KW", "Irrigation pump load (kW)"
+        VOLTAGE = "VOLTAGE", "Inverter voltage (V)"
+        FEEDER_LOAD_PCT = "FEEDER_LOAD_PCT", "Feeder load (% of capacity)"
+        IRRADIANCE = "IRRADIANCE", "Solar irradiance (W/m2)"
 
-    node = models.ForeignKey(Ward, on_delete=models.CASCADE, related_name="readings")
+    node = models.ForeignKey(EnergyNode, on_delete=models.CASCADE, related_name="readings")
     timestamp = models.DateTimeField(db_index=True)
     metric_type = models.CharField(max_length=16, choices=MetricType.choices)
     value = models.FloatField()
@@ -75,17 +76,17 @@ class AnomalyAndForecastEvent(models.Model):
         CRITICAL = "CRITICAL", "Critical"
 
     class AnomalyType(models.TextChoices):
-        SURGE = "SURGE", "Epidemic / demand surge"
-        DUPLICATE_CLAIM = "DUPLICATE_CLAIM", "Duplicate CNAM claim"
-        STOCK_RUNWAY = "STOCK_RUNWAY", "Medicine stock runway too short"
-        BED_SATURATION = "BED_SATURATION", "Bed saturation"
+        FEEDER_OVERLOAD = "FEEDER_OVERLOAD", "Feeder overload"
+        VOLTAGE_DEVIATION = "VOLTAGE_DEVIATION", "Voltage outside 220 V +/- 6%"
+        OFFPEAK_PUMPING = "OFFPEAK_PUMPING", "Pumping outside the solar window"
+        GENERATION_DROP = "GENERATION_DROP", "Inverter generation drop"
 
-    node = models.ForeignKey(Ward, on_delete=models.CASCADE, related_name="anomalies")
+    node = models.ForeignKey(EnergyNode, on_delete=models.CASCADE, related_name="anomalies")
     detected_at = models.DateTimeField(auto_now_add=True)
     anomaly_type = models.CharField(max_length=32, choices=AnomalyType.choices)
     severity = models.CharField(max_length=16, choices=Severity.choices)
     isolation_forest_score = models.FloatField()
-    forecasted_deficit_24h = models.FloatField(default=0.0)
+    forecasted_deficit_24h = models.FloatField(default=0.0, help_text="Forecast peak-load excess (kW) in the next 24 h")
 
     class Meta:
         indexes = [models.Index(fields=["node", "-detected_at"]), models.Index(fields=["severity"])]
@@ -94,7 +95,7 @@ class AnomalyAndForecastEvent(models.Model):
 class AgentLoopExecution(models.Model):
     thread_id = models.CharField(max_length=64, db_index=True)
     trigger_source = models.CharField(max_length=64)  # Darja_Voice, gRPC_Anomaly, Scheduled_Audit
-    darja_transcript = models.TextField(blank=True, help_text="Must not contain patient names or diagnoses")
+    darja_transcript = models.TextField(blank=True, help_text="Must not contain personal data")
     parsed_intent_json = models.JSONField(default=dict)
     mcp_tools_invoked = models.JSONField(default=list)
     skills_executed = models.JSONField(default=list)
@@ -114,54 +115,7 @@ class OnChainZKReceipt(models.Model):
     is_verified_on_chain = models.BooleanField(default=True)
 
 
-class TriageCase(models.Model):
-    class Level(models.IntegerChoices):
-        RESUSCITATION = 1, "1 - Resuscitation"
-        EMERGENT = 2, "2 - Emergent"
-        URGENT = 3, "3 - Urgent"
-        LESS_URGENT = 4, "4 - Less urgent"
-        NON_URGENT = 5, "5 - Non-urgent"
-
-    class Status(models.TextChoices):
-        WAITING = "WAITING", "Waiting"
-        IN_CARE = "IN_CARE", "In care"
-        TRANSFERRED = "TRANSFERRED", "Transferred"
-        DISCHARGED = "DISCHARGED", "Discharged"
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    ward = models.ForeignKey(Ward, on_delete=models.CASCADE, related_name="triage_cases")
-    patient_hash = models.CharField(max_length=64, db_index=True, help_text="Salted hash only, never a real identifier")
-    triage_level = models.PositiveSmallIntegerField(choices=Level.choices)
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
-    arrived_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        indexes = [models.Index(fields=["ward", "status", "triage_level"])]
-        constraints = [models.CheckConstraint(condition=Q(triage_level__gte=1, triage_level__lte=5), name="triage_level_1_to_5")]
-
-
-class CNAMClaim(models.Model):
-    class Status(models.TextChoices):
-        SUBMITTED = "SUBMITTED", "Submitted"
-        APPROVED = "APPROVED", "Approved"
-        FLAGGED_DUPLICATE = "FLAGGED_DUPLICATE", "Flagged as duplicate"
-        REJECTED = "REJECTED", "Rejected"
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="claims")
-    claim_ref = models.CharField(max_length=40, unique=True)
-    patient_hash = models.CharField(max_length=64, db_index=True)
-    item_code = models.CharField(max_length=32, help_text="Drug or medical act code, e.g. INSULIN")
-    amount_tnd = models.DecimalField(max_digits=10, decimal_places=3)
-    claim_date = models.DateField()
-    status = models.CharField(max_length=24, choices=Status.choices, default=Status.SUBMITTED)
-
-    class Meta:
-        indexes = [models.Index(fields=["patient_hash", "item_code", "claim_date"])]
-        constraints = [models.CheckConstraint(condition=Q(amount_tnd__gte=0), name="claim_amount_non_negative")]
-
-
-class TransferOrder(models.Model):
+class PumpSchedule(models.Model):
     class Status(models.TextChoices):
         PROPOSED = "PROPOSED", "Proposed"
         APPROVED = "APPROVED", "Approved"
@@ -169,13 +123,40 @@ class TransferOrder(models.Model):
         REJECTED = "REJECTED", "Rejected"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    from_hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="outgoing_transfers")
-    to_hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="incoming_transfers")
-    item_code = models.CharField(max_length=32)
-    quantity = models.PositiveIntegerField()
+    node = models.ForeignKey(EnergyNode, on_delete=models.CASCADE, related_name="pump_schedules")
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    pump_kw = models.FloatField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PROPOSED)
-    agent_execution = models.ForeignKey(AgentLoopExecution, null=True, blank=True, on_delete=models.SET_NULL, related_name="transfers")
+    agent_execution = models.ForeignKey(AgentLoopExecution, null=True, blank=True, on_delete=models.SET_NULL, related_name="pump_schedules")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=~Q(from_hospital=F("to_hospital")), name="transfer_different_hospitals")]
+        indexes = [models.Index(fields=["node", "status"])]
+        constraints = [models.CheckConstraint(condition=Q(end_time__gt=F("start_time")), name="pump_end_after_start")]
+
+
+class NetMeterSettlement(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SETTLED = "SETTLED", "Settled on-chain"
+        DISPUTED = "DISPUTED", "Disputed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    node = models.ForeignKey(EnergyNode, on_delete=models.CASCADE, related_name="settlements")
+    period_start = models.DateField()
+    period_end = models.DateField()
+    kwh_exported = models.FloatField()
+    kwh_imported = models.FloatField()
+    tariff_millimes_per_kwh = models.PositiveIntegerField(help_text="Tariff in millimes per kWh")
+    net_amount_tnd = models.DecimalField(max_digits=10, decimal_places=3)
+    carbon_credits_kg = models.FloatField(default=0.0, help_text="Avoided CO2 in kg")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    agent_execution = models.ForeignKey(AgentLoopExecution, null=True, blank=True, on_delete=models.SET_NULL, related_name="settlements")
+
+    class Meta:
+        indexes = [models.Index(fields=["node", "-period_end"])]
+        constraints = [
+            models.CheckConstraint(condition=Q(kwh_exported__gte=0, kwh_imported__gte=0), name="kwh_non_negative"),
+            models.CheckConstraint(condition=Q(period_end__gte=F("period_start")), name="period_end_not_before_start"),
+        ]
