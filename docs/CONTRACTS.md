@@ -38,7 +38,7 @@ App: `backend/tunisovereign_core/`. Custom user: `AUTH_USER_MODEL = "tunisoverei
 | `MicroGrid` | `id` (UUID), `name`, `governorate`, `feeder_capacity_kw`, `daily_export_limit_kwh`, `contract_address` |
 | `EnergyNode` | `microgrid` (FK, related `nodes`), `owner` (FK), `node_code` (unique), `site_type` (FARM / SME / PUMP), `panel_kwp`, `battery_kwh`, `pump_kw`, `is_pump_active` |
 | `TelemetryReading` | `node` (FK, related `readings`), `timestamp`, `metric_type`, `value`, `ingestion_protocol` |
-| `AnomalyAndForecastEvent` | `node` (FK, related `anomalies`), `detected_at`, `anomaly_type` (FEEDER_OVERLOAD / VOLTAGE_DEVIATION / OFFPEAK_PUMPING / GENERATION_DROP), `severity` (LOW / MEDIUM / CRITICAL), `isolation_forest_score`, `forecasted_deficit_24h` |
+| `AnomalyAndForecastEvent` | `node` (FK, related `anomalies`), `detected_at`, `anomaly_type` (FEEDER_OVERLOAD / VOLTAGE_DEVIATION / OFFPEAK_PUMPING / GENERATION_DROP), `severity` (LOW / MEDIUM / CRITICAL), `isolation_forest_score`, `forecasted_deficit_24h`, `agent_execution` (FK, optional) |
 | `AgentLoopExecution` | `thread_id`, `trigger_source`, `darja_transcript`, `parsed_intent_json`, `mcp_tools_invoked`, `skills_executed`, `trace_json`, `final_recommendation`, `confidence_score` |
 | `OnChainZKReceipt` | `agent_execution` (1-to-1, related `zk_receipt`), `zk_commitment_hash`, `public_inputs_json`, `tx_hash`, `block_number`, `network_name`, `is_verified_on_chain` |
 | `PumpSchedule` | `node` (FK), `start_time`, `end_time`, `pump_kw`, `status` (PROPOSED / APPROVED / ANCHORED / REJECTED), `agent_execution` (FK) |
@@ -138,7 +138,7 @@ def verify_commitment(private: dict, salt: bytes, commitment_hash: str) -> bool:
 ```
 POST /api/auth/register/   POST /api/auth/login/   POST /api/auth/refresh/
 GET/POST /api/v1/microgrids/  /api/v1/nodes/  /api/v1/telemetry/
-GET/POST /api/v1/anomalies/  /api/v1/pump-schedules/  /api/v1/settlements/  /api/v1/zk-receipts/
+GET/POST /api/v1/anomalies/  /api/v1/pump-schedules/  /api/v1/settlements/  /api/v1/zk-receipts/  /api/v1/agent-executions/
 POST /api/v1/darja-intent/          -> calls run_agent()
 POST /api/v1/external-irradiance/   -> receives the daily n8n Open-Meteo call
 POST /graphql/                      -> Strawberry GraphQL
@@ -171,4 +171,5 @@ Django 8000 · gRPC 50051 · Anvil 8545 · Streamlit 8501 · n8n 5678 · Postgre
 
 | Date | Contract | Change | Who | Agreed by |
 |---|---|---|---|---|
+| 2026-11-28 | C1 | Added optional FK `AnomalyAndForecastEvent.agent_execution` (migration 0002), so one GraphQL query can go anomaly -> agent run -> receipt | Emna | pending team review |
 | | | | | |
