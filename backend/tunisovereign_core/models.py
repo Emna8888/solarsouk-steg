@@ -87,6 +87,7 @@ class AnomalyAndForecastEvent(models.Model):
     severity = models.CharField(max_length=16, choices=Severity.choices)
     isolation_forest_score = models.FloatField()
     forecasted_deficit_24h = models.FloatField(default=0.0, help_text="Forecast peak-load excess (kW) in the next 24 h")
+    agent_execution = models.ForeignKey("AgentLoopExecution", null=True, blank=True, on_delete=models.SET_NULL, related_name="anomalies")
 
     class Meta:
         indexes = [models.Index(fields=["node", "-detected_at"]), models.Index(fields=["severity"])]
