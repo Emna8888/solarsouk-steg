@@ -1,43 +1,50 @@
-# CONTRACTS.md — MedTriage-Sovereign
+# CONTRACTS.md — SolarSouk-STEG (Track 7)
 
-> **Status: DRAFT until Wed Nov 25, 2026 → then FROZEN.**
+> **Status: DRAFT → FROZEN at the kickoff meeting, Sat Nov 28, 2026.**
 > These are the only things the four packages must agree on. After the freeze, any change is announced in the group chat the same day and recorded in the *Change log* at the bottom.
 
 ## 0. Ownership and branches
 
 | Package | Owner | Branch | Folders owned |
 |---|---|---|---|
-| 1 Backend Core & Security | Emna Ghannem | `feat/backend-core` | `backend/tunisovereign_core/models.py`, `api_rest.py`, `schema_graphql.py`, migrations, `seed_demo` |
-| 2 Data Pipeline & Intelligence | Amina Ben Amor | `feat/data-ml` | `simulator/`, `protos/`, `grpc_service/`, `backend/.../ml_anomaly.py`, Celery tasks, SSE |
+| 1 Backend Core & Security | Emna Ghannem | `feat/backend-core` | `backend/` (models, settings, REST, GraphQL, JWT, seed) |
+| 2 Data Pipeline & Intelligence | Amina Ben Amor | `feat/data-ml` | `simulator/`, `protos/`, `grpc_service/`, `ml_anomaly.py`, Celery tasks, SSE |
 | 3 Agent Brain | Eya Ben Ayed | `feat/agent` | `mcp_server/`, `agent/` |
 | 4 Trust Layer & Command Center | Ritej Benissa | `feat/trust-dashboard` | `contracts/`, `dashboard/`, `workflows/`, `docker-compose.yml`, `Dockerfile`, `README.md` |
 
 Rules: one owner per folder · PR into `develop` reviewed by the buddy (Emna ↔ Amina, Eya ↔ Ritej) · never commit `.env` or keys · shared files (`requirements.txt`, `.env.example`, `docker-compose.yml`): append your lines and tell Ritej.
 
-## 1. Domain decisions (D1–D6) — fill in at kickoff
+## 1. Domain decisions (D1–D6)
 
-| # | Decision | Value (edit if the team decides otherwise) |
+| # | Decision | Value |
 |---|---|---|
-| D1 | Role names (exactly 4) | `HOSPITAL_STAFF`, `CNAM_AUDITOR`, `MINISTRY_ADMIN`, `AGENT_SERVICE` |
-| D2 | Hospitals (governorate) | Charles Nicolle (Tunis), Hédi Chaker (Sfax), Regional Hospital (Kasserine), Regional Hospital (Sidi Bouzid), Regional Hospital (Gafsa), Sahloul (Sousse) |
-| D2 | Ward code format | `<GOV3>-<WARD>-<NN>` e.g. `KAS-ER-01`, `KAS-PHARM-01`, `TUN-ICU-01` |
-| D3 | Triage levels | 1 = resuscitation, 2 = emergent, 3 = urgent, 4 = less urgent, 5 = non-urgent |
-| D3 | Demo scenarios | (a) epidemic surge in ER arrivals · (b) duplicate CNAM claim · (c) insulin stock runway < 5 days |
-| D4 | Thresholds | surge > 3.0σ vs 14-day average · stock runway < 5 days · bed occupancy > 92 % |
-| D5 | Privacy rule | Patient identifiers and diagnoses are **never** stored in clear in `AgentLoopExecution`, logs, or on-chain. Only salted hashes. Salt stays off-chain (database). |
+| D1 | Roles (exactly 4) | `PROSUMER`, `STEG_AUDITOR`, `GRID_ADMIN`, `AGENT_SERVICE` |
+| D2 | Micro-grids | Tozeur (`TOZ`), Kebili (`KEB`), Tataouine (`TAT`), Sfax (`SFX`) |
+| D2 | Node code format | `<GOV3>-<TYPE>-<NN>`, types `FARM`, `SME`, `PUMP` → `TOZ-FARM-01`, `KEB-PUMP-01`, `SFX-SME-01` |
+| D3 | Demo scenarios | (a) evening feeder overload > 92 % → agent shifts the pump into 10:00–15:00 · (b) voltage outside 220 V ± 6 % · (c) inverter generation drop → net-metering settlement + carbon credits |
+| D4 | Thresholds | feeder load > 92 % in the low-sun evening · voltage outside 206.8–233.2 V · solar window 10:00–15:00 · battery SoC < 15 % (our addition) · generation drop > 30 % vs forecast (our addition) |
+| D5 | Privacy rule | Exact meter readings, farm identity and location are **never** written in clear in `AgentLoopExecution`, logs or on-chain. Only salted commitments + public numbers. Salt stays off-chain. |
 | D6 | LLM | Default Groq (`llama-3.3-70b`); fallback Ollama; switch with `LLM_BACKEND=groq\|ollama`; the parser has a rule-based fallback so tests never need the internet |
 
 ## 2. Contracts
 
 ### C1 — Database models & seed data  (Emna → everyone)
 
-Models: `StakeholderUser`, `Hospital`, `Ward`, `TelemetryReading`, `AnomalyAndForecastEvent`, `AgentLoopExecution`, `OnChainZKReceipt`, `TriageCase`, `CNAMClaim`, `TransferOrder`.
+App: `backend/tunisovereign_core/`. Custom user: `AUTH_USER_MODEL = "tunisovereign_core.StakeholderUser"`.
 
-Mapping from the template: `CooperativeUnit → Hospital`, `ResourceNodePlot → Ward`.
-Field names (frozen Nov 25): *to be filled by Emna after adapting `models.py`.*
+| Model | Key fields |
+|---|---|
+| `StakeholderUser` | `role` (PROSUMER / STEG_AUDITOR / GRID_ADMIN / AGENT_SERVICE), `governorate`, `microgrid` (FK), `wallet_address`, `preferred_dialect` |
+| `MicroGrid` | `id` (UUID), `name`, `governorate`, `feeder_capacity_kw`, `daily_export_limit_kwh`, `contract_address` |
+| `EnergyNode` | `microgrid` (FK, related `nodes`), `owner` (FK), `node_code` (unique), `site_type` (FARM / SME / PUMP), `panel_kwp`, `battery_kwh`, `pump_kw`, `is_pump_active` |
+| `TelemetryReading` | `node` (FK, related `readings`), `timestamp`, `metric_type`, `value`, `ingestion_protocol` |
+| `AnomalyAndForecastEvent` | `node` (FK, related `anomalies`), `detected_at`, `anomaly_type` (FEEDER_OVERLOAD / VOLTAGE_DEVIATION / OFFPEAK_PUMPING / GENERATION_DROP), `severity` (LOW / MEDIUM / CRITICAL), `isolation_forest_score`, `forecasted_deficit_24h` |
+| `AgentLoopExecution` | `thread_id`, `trigger_source`, `darja_transcript`, `parsed_intent_json`, `mcp_tools_invoked`, `skills_executed`, `trace_json`, `final_recommendation`, `confidence_score` |
+| `OnChainZKReceipt` | `agent_execution` (1-to-1, related `zk_receipt`), `zk_commitment_hash`, `public_inputs_json`, `tx_hash`, `block_number`, `network_name`, `is_verified_on_chain` |
+| `PumpSchedule` | `node` (FK), `start_time`, `end_time`, `pump_kw`, `status` (PROPOSED / APPROVED / ANCHORED / REJECTED), `agent_execution` (FK) |
+| `NetMeterSettlement` | `node` (FK), `period_start`, `period_end`, `kwh_exported`, `kwh_imported`, `tariff_millimes_per_kwh`, `net_amount_tnd`, `carbon_credits_kg`, `status` (PENDING / SETTLED / DISPUTED), `agent_execution` (FK) |
 
-Seed command: `python manage.py seed_demo` → 4 users (one per role), 6 hospitals (D2), about 14 wards.
-Until available, other packages use hard-coded dicts / SQLite.
+Seed: `python manage.py seed_demo` (idempotent) → 4 micro-grids, 12 nodes, 4 users (`prosumer_toz`, `auditor1`, `admin1`, `agent_service`; demo password `Demo12345!`).
 
 ### C2 — Telemetry proto  (Amina → Emna, Eya)
 
@@ -49,7 +56,7 @@ service TelemetryIngestService {
   rpc TriggerUrgentAudit (AuditRequest) returns (AuditResponse);
 }
 message TelemetryPacket {
-  string node_code = 1;       // ward code, e.g. KAS-ER-01
+  string node_code = 1;       // e.g. TOZ-FARM-01
   string metric_type = 2;     // see list below
   double value = 3;
   string iso_timestamp = 4;
@@ -60,8 +67,7 @@ message AuditRequest { string node_code = 1; string reason = 2; }
 message AuditResponse { string status = 1; string tx_hash = 2; }
 ```
 
-Metric types (fixed list): `ER_ARRIVALS`, `BED_OCC`, `WAIT_MIN`, `DRUG_STOCK`, `CLAIMS_RATE`.
-gRPC port: **50051**.
+Metric types (must match `TelemetryReading.MetricType`): `GEN_KW`, `BATT_SOC`, `PUMP_KW`, `VOLTAGE`, `FEEDER_LOAD_PCT`, `IRRADIANCE`. gRPC port **50051**.
 
 ### C3 — ML scoring function  (Amina → Eya, Emna)
 
@@ -76,19 +82,23 @@ Mock until ready: returns `CRITICAL` when `value` is above a constant.
 ```python
 def run_agent(payload: dict) -> dict:
     """payload: {"trigger_source": "Darja_Voice|gRPC_Anomaly|Scheduled_Audit",
-                 "text": str | None, "node_code": str | None, "hospital": str}"""
+                 "text": str | None, "node_code": str | None, "microgrid": str}"""
 ```
 Result:
 ```json
 {
-  "thread_id": "ds2-kasserine-2026-001",
-  "parsed_intent": {"hospital": "Kasserine", "ward": "ER", "issue": "surge+insulin_shortage", "urgency": "high"},
+  "thread_id": "ds2-kebili-2026-001",
+  "parsed_intent": {"microgrid": "Kebili", "device": "pump", "requested_start": "18:00"},
   "anomaly_status": "CRITICAL",
-  "mcp_decision": {"approved_units": 40, "max_quota": 60, "within_quota": true, "source_hospital": "Sousse"},
+  "mcp_decision": {
+    "pump_shift": {"from": "18:00", "to": "11:00"},
+    "feeder_load_before_pct": 95.0, "feeder_load_after_pct": 71.0,
+    "within_limit": true, "carbon_credits_kg": 42.5
+  },
   "commitment_hash": "0x...",
   "tx_hash": "0x...",
   "block_number": 12,
-  "final_recommendation": "Transfer 40 insulin boxes Sousse -> Kasserine",
+  "final_recommendation": "Shift KEB-PUMP-01 from 18:00 to 11:00",
   "confidence": 0.84,
   "trace": [{"node": "intake", "output": "..."}, {"node": "policy_gate", "output": "..."}]
 }
@@ -101,17 +111,19 @@ Server: `mcp_server/tunisovereign_mcp.py` (FastMCP).
 
 | Kind | Name | Purpose |
 |---|---|---|
-| resource | `medtriage://cnam/quota/{hospital}` | monthly CNAM quota rules |
-| resource | `medtriage://hospital/{id}/capacity` | beds, ER capacity, saturation limit |
-| tool | `find_surplus_hospital(drug, quantity)` | which hospital can supply |
-| tool | `compute_bed_allocation(...)` | recommended bed / patient allocation |
-| tool | `check_cnam_quota(hospital, units)` | within quota? (returns `within_quota`, `utilization_ratio`) |
+| resource | `solarsouk://feeder/{id}/capacity-policy` | feeder capacity, overload limit (92 %), solar window |
+| resource | `solarsouk://tariff/{governorate}` | net-metering tariff (millimes/kWh) |
+| tool | `compute_pump_schedule(...)` | best pump window given forecast generation and load |
+| tool | `check_feeder_headroom(feeder, extra_kw, hour)` | would the feeder stay under the limit? |
+| tool | `estimate_carbon_credits(kwh, governorate)` | avoided CO2 in kg |
+
+Skills (`agent/skills/`): `IrradianceAndLoadForecasterSkill`, `PumpPeakShavingOptimizerSkill`, `ZKGreenEnergyOriginProverSkill`, plus a small `DarjaIntentParserSkill`.
 
 ### C6 — Settlement functions  (Ritej → Eya)
 
 ```python
 def make_commitment(private: dict, salt: bytes) -> str:
-    """Salted SHA-256 over (patient_or_claim_id || data || quota || salt). Returns 0x-hex string."""
+    """Salted SHA-256 over (node_id || exact_kwh || limit || salt). Returns 0x-hex string."""
 
 def anchor_settlement(commitment_hash: str, governorate: str, thread_id: str,
                       allocated: int, max_quota: int) -> dict:
@@ -119,27 +131,28 @@ def anchor_settlement(commitment_hash: str, governorate: str, thread_id: str,
 
 def verify_commitment(private: dict, salt: bytes, commitment_hash: str) -> bool: ...
 ```
-Mock until ready: random `0x` hash. Anvil RPC port **8545**, chain id **31337**.
+`allocated` = kWh settled, `max_quota` = daily export limit. Mock until ready: random `0x` hash. Anvil RPC port **8545**, chain id **31337**.
 
-### C7 — REST endpoints & JWT claims  (Emna → Ritej, Eya, Amina)
+### C7 — REST endpoints & JWT claims  (Emna → all)
 
 ```
 POST /api/auth/register/   POST /api/auth/login/   POST /api/auth/refresh/
-GET/POST /api/v1/hospitals/  /api/v1/wards/  /api/v1/telemetry/
-GET/POST /api/v1/anomalies/  /api/v1/claims/  /api/v1/zk-receipts/
-POST /api/v1/darja-intent/        -> calls run_agent()
-POST /graphql/                    -> Strawberry GraphQL
+GET/POST /api/v1/microgrids/  /api/v1/nodes/  /api/v1/telemetry/
+GET/POST /api/v1/anomalies/  /api/v1/pump-schedules/  /api/v1/settlements/  /api/v1/zk-receipts/
+POST /api/v1/darja-intent/          -> calls run_agent()
+POST /api/v1/external-irradiance/   -> receives the daily n8n Open-Meteo call
+POST /graphql/                      -> Strawberry GraphQL
 ```
-JWT claims: `role`, `hospital`, `wallet_address`. Django port **8000**.
+JWT claims: `role`, `microgrid`, `wallet_address`. Django port **8000**.
 
 | Role | Can |
 |---|---|
-| `HOSPITAL_STAFF` | read/write own hospital telemetry, triage cases, claims |
-| `CNAM_AUDITOR` | read all claims, anomalies, receipts |
-| `MINISTRY_ADMIN` | read/write everything, manage users |
-| `AGENT_SERVICE` | create agent executions, anomalies, receipts |
+| `PROSUMER` | read/write own node telemetry, pump schedules, settlements |
+| `STEG_AUDITOR` | read all telemetry, anomalies, settlements, receipts |
+| `GRID_ADMIN` | read/write everything, manage users |
+| `AGENT_SERVICE` | create agent executions, anomalies, pump schedules, receipts |
 
-### C8 — Environment variable names  (Ritej → Amina, Emna, Eya)
+### C8 — Environment variable names  (Ritej → all)
 
 ```
 DATABASE_URL, REDIS_URL, DJANGO_SECRET_KEY, JWT_ACCESS_MINUTES, JWT_REFRESH_DAYS
