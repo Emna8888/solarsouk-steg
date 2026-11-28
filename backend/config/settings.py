@@ -165,3 +165,9 @@ REST_FRAMEWORK.update({
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
 })
+
+# --- Database: PostgreSQL when DATABASE_URL is set in .env, otherwise SQLite (local dev) ---
+import dj_database_url
+
+if os.environ.get("DATABASE_URL"):
+    DATABASES = {"default": dj_database_url.config(conn_max_age=600)}
