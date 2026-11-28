@@ -1,86 +1,155 @@
-"""
-gRPC Telemetry Ingestion & Urgent Audit Server (proto3 + grpcio)
-Implements TelemetryIngestService defined in protos/tunisovereign.proto.
-"""
+
 import os
 import sys
-import time
+import hmac
+import hashlib
 from concurrent import futures
+
 import grpc
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agent.langgraph_agent import run_sovereign_agent_loop
+# Make generated protobuf modules importable.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from grpc_service import tunisovereign_pb2
+from grpc_service import tunisovereign_pb2_grpc
 
 
-class TelemetryIngestServicer:
-    """
-    Contract-first binary gRPC servicer for high-frequency Tunisian sensor/cooperative
-    telemetry streams and urgent anomaly-triggered LangGraph audits.
-    """
+SECRET_KEY = os.getenv(
+    "TELEMETRY_HMAC_SECRET",
+    "tunisovereign-hmac",
+)
+
+ALLOWED_METRICS = {
+    "GEN_KW",
+    "BATT_SOC",
+    "PUMP_KW",
+    "VOLTAGE",
+    "FEEDER_LOAD_PCT",
+    "IRRADIANCE",
+}
+
+
+def verify_signature(packet):
+    """Verify the packet's HMAC-SHA256 signature."""
+    payload = (
+        f"{packet.node_code}|{packet.governorate}|"
+        f"{packet.metric_type}|{packet.value:.2f}|"
+        f"{packet.iso_timestamp}"
+    )
+
+    expected_signature = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    return hmac.compare_digest(
+        packet.signature_hmac,
+        expected_signature,
+    )
+
+
+class TelemetryIngestServicer(
+    tunisovereign_pb2_grpc.TelemetryIngestServiceServicer
+):
+    def __init__(self):
+        self.readings = []
 
     def StreamTelemetry(self, request_iterator, context):
-        accepted = 0
+        accepted_count = 0
         anomaly_triggered = False
-        thread_id = ""
 
         for packet in request_iterator:
-            accepted += 1
-            if packet.metric_type == "MOISTURE" and packet.value < 35.0:
+            if packet.metric_type not in ALLOWED_METRICS:
+                context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    f"Unknown metric: {packet.metric_type}",
+                )
+
+            if not verify_signature(packet):
+                context.abort(
+                    grpc.StatusCode.UNAUTHENTICATED,
+                    "Invalid HMAC signature",
+                )
+
+            self.readings.append({
+                "node_code": packet.node_code,
+                "governorate": packet.governorate,
+                "metric_type": packet.metric_type,
+                "value": packet.value,
+                "iso_timestamp": packet.iso_timestamp,
+            })
+            accepted_count += 1
+
+            # Initial threshold checks; ML detection comes later.
+            if (
+                packet.metric_type == "FEEDER_LOAD_PCT"
+                and packet.value > 100
+            ):
                 anomaly_triggered = True
-                thread_id = f"grpc-auto-{packet.node_code}-{accepted}"
-                run_sovereign_agent_loop({
-                    "thread_id": thread_id,
-                    "node_code": packet.node_code,
-                    "darja_input": f"Automated gRPC alert in {packet.governorate}: moisture dropped to {packet.value}%",
-                    "moisture_pct": float(packet.value),
-                    "temp_c": 36.5,
-                    "flow_l_min": 180.0,
-                    "parsed_intent": {},
-                    "anomaly_report": {},
-                    "mcp_allocation": {},
-                    "zk_receipt": {},
-                    "skills_trace": [],
-                    "final_explanation": "",
-                })
-        return {
-            "accepted_count": accepted,
-            "anomaly_triggered": anomaly_triggered,
-            "agent_thread_id": thread_id,
-        }
+
+            if (
+                packet.metric_type == "VOLTAGE"
+                and packet.value < 200
+            ):
+                anomaly_triggered = True
+
+        print(f"Accepted {accepted_count} telemetry packets.")
+
+        return tunisovereign_pb2.IngestAck(
+            accepted_count=accepted_count,
+            anomaly_triggered=anomaly_triggered,
+            agent_thread_id="",
+        )
 
     def TriggerUrgentAudit(self, request, context):
-        thread_id = f"grpc-urgent-{request.node_code}"
-        res = run_sovereign_agent_loop({
-            "thread_id": thread_id,
-            "node_code": request.node_code,
-            "darja_input": request.reason,
-            "moisture_pct": 27.5,
-            "temp_c": 37.8,
-            "flow_l_min": 185.0,
-            "parsed_intent": {},
-            "anomaly_report": {},
-            "mcp_allocation": {},
-            "zk_receipt": {},
-            "skills_trace": [],
-            "final_explanation": "",
-        })
-        return {
-            "status": "VERIFIED_AND_ANCHORED",
-            "tx_hash": res["zk_receipt"]["tx_hash"],
-        }
+        # Temporary response; real audit-agent integration comes later.
+        return tunisovereign_pb2.AuditResponse(
+            status="RECEIVED",
+            tx_hash="",
+        )
 
 
-def serve(port: int = 50051):
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
-    server.add_insecure_port(f"[::]:{port}")
-    print(f"[TuniSovereign-AI gRPC Server] Listening on port {port} (proto3 binary transport)...")
+def serve():
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=10)
+    )
+
+    tunisovereign_pb2_grpc.add_TelemetryIngestServiceServicer_to_server(
+        TelemetryIngestServicer(),
+        server,
+    )
+
+    port = server.add_insecure_port("[::]:50051")
+
+    if port == 0:
+        raise RuntimeError("Could not bind gRPC server to port 50051.")
+
     server.start()
+    print(f"SolarSouk-STEG gRPC server running on port {port}.")
+
     try:
-        while True:
-            time.sleep(3600)
+        server.wait_for_termination()
     except KeyboardInterrupt:
-        server.stop(0)
+        print("Stopping gRPC server...")
+        server.stop(grace=2).wait()
 
 
 if __name__ == "__main__":
     serve()
+
+
+"""
+2. Understand what this code does
+- StreamTelemetry receives the stream of telemetry packets from the simulator.
+- verify_signature() checks that each packet's HMAC signature is valid.
+- ALLOWED_METRICS ensures the metric name belongs to the six metrics defined for your project.
+- self.readings temporarily stores valid readings in memory.
+- IngestAck sends the client a response with the number of accepted packets.
+- TriggerUrgentAudit currently returns a temporary response; it does not yet trigger the real audit agent.
+- The initial anomaly checks detect feeder overload and voltage sag. The inverter failure will need context-aware detection and will be handled as we implement the ML pipeline.
+Bel tounsi: el simulator howa elli ykawwen les données, w el gRPC server howa elli يستقبلhom. Baad ma yest9bel kol packet, yet2akked elli el signature s7i7a, 
+w baad ya9belha. Taw les données mazelt yetkhaznou temporairement fi mémoire, mouch fi base de données.
+"""

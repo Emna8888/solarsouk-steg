@@ -30,3 +30,8 @@ message AuditResponse {
   string status = 1;
   string tx_hash = 2;
 }
+
+//Contract
+//Defines the rules for communication between the client and server: message fields, data types, and available operations.
+
+//Example: TelemetryPacket contains node_code, metric_type, value, iso_timestamp, and signature_hmac.
