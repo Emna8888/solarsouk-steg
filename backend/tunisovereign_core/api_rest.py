@@ -1,165 +1,184 @@
-"""
-Django 6 REST API Layer (Django REST Framework + SimpleJWT)
-Exposes:
-- POST /api/auth/register/ and POST /api/auth/login/ (Custom JWT claims: role, governorate, wallet_address)
-- GET/POST /api/v1/cooperatives/, /api/v1/telemetry/, /api/v1/anomalies/, /api/v1/zk-receipts/
-- POST /api/v1/darja-intent/ (Ingests Tunisian Darja voice transcript or text and triggers LangGraph loop)
-"""
-from rest_framework import serializers, viewsets, permissions, status
-from rest_framework.decorators import action, api_view, permission_classes
+from django.db.models import Q
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import mixins, viewsets
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework.views import APIView
 
-from .models import (
-    StakeholderUser,
-    CooperativeUnit,
-    ResourceNodePlot,
-    TelemetryReading,
-    AnomalyAndForecastEvent,
-    AgentLoopExecution,
-    OnChainZKReceipt,
-)
-from agent.langgraph_agent import run_sovereign_agent_loop
+from .agent_bridge import call_agent
+from .models import (AgentLoopExecution, AnomalyAndForecastEvent, EnergyNode, MicroGrid,
+                     NetMeterSettlement, OnChainZKReceipt, PumpSchedule, StakeholderUser, TelemetryReading)
+from .permissions import ALL_ROLES, role_policy
+from .serializers import (AgentLoopExecutionSerializer, AnomalyAndForecastEventSerializer, DarjaIntentSerializer,
+                          EnergyNodeSerializer, ExternalIrradianceSerializer, MicroGridSerializer,
+                          NetMeterSettlementSerializer, OnChainZKReceiptSerializer, PumpScheduleSerializer,
+                          TelemetryReadingSerializer)
 
-
-# ============================================================================
-# 1. Custom SimpleJWT Claims Serializer (Role, Governorate & Wallet Address)
-# ============================================================================
-class SovereignTokenObtainPairSerializer(TokenObtainPairSerializer):
-    @classmethod
-    def get_token(cls, user: StakeholderUser):
-        token = super().get_token(user)
-        token["role"] = user.role
-        token["governorate"] = user.governorate
-        token["wallet_address"] = user.wallet_address or ""
-        token["preferred_dialect"] = user.preferred_dialect
-        return token
+Role = StakeholderUser.Role
+ADMIN = (Role.GRID_ADMIN,)
+AGENT_ADMIN = (Role.AGENT_SERVICE, Role.GRID_ADMIN)
+WRITERS = (Role.PROSUMER, Role.AGENT_SERVICE, Role.GRID_ADMIN)
+AUDIT_VIEW = (Role.STEG_AUDITOR, Role.GRID_ADMIN, Role.AGENT_SERVICE)
 
 
-class SovereignTokenObtainPairView(TokenObtainPairView):
-    serializer_class = SovereignTokenObtainPairSerializer
+class ScopedMixin:
+    """A PROSUMER only sees the data linked to herself (ORM lookup in `prosumer_scope`)."""
+    prosumer_scope = None
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.prosumer_scope and self.request.user.role == Role.PROSUMER:
+            qs = qs.filter(**{self.prosumer_scope: self.request.user}).distinct()
+        return qs
 
 
-# ============================================================================
-# 2. Role-Based Permission Classes
-# ============================================================================
-class IsCoopMember(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated)
+class OwnNodeWriteMixin:
+    """A PROSUMER may only write data for nodes she owns."""
+    save_extra = {}
+
+    def _check_own_nodes(self, serializer):
+        user = self.request.user
+        if user.role != Role.PROSUMER:
+            return
+        data = serializer.validated_data
+        items = data if isinstance(data, list) else [data]
+        if any("node" in i and i["node"].owner_id != user.id for i in items):
+            raise PermissionDenied("You can only write data for your own nodes.")
+
+    def perform_create(self, serializer):
+        self._check_own_nodes(serializer)
+        with transaction.atomic():
+            serializer.save(**self.save_extra)
+
+    def perform_update(self, serializer):
+        self._check_own_nodes(serializer)
+        serializer.save()
 
 
-class IsRegionalAuditor(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(
-            request.user
-            and request.user.is_authenticated
-            and request.user.role in ("REGIONAL_AUDITOR", "NATIONAL_ADMIN", "AGENT_SERVICE")
-        )
+class FullViewSet(ScopedMixin, viewsets.ModelViewSet):
+    pass
 
 
-class IsNationalAdmin(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(
-            request.user
-            and request.user.is_authenticated
-            and request.user.role == "NATIONAL_ADMIN"
-        )
+class AppendOnlyViewSet(ScopedMixin, mixins.CreateModelMixin, mixins.ListModelMixin,
+                        mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Create / list / retrieve only: audit data can never be edited or deleted through the API."""
 
 
-# ============================================================================
-# 3. Model Serializers
-# ============================================================================
-class CooperativeUnitSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = CooperativeUnit
-        fields = "__all__"
+class MicroGridViewSet(FullViewSet):
+    queryset = MicroGrid.objects.all().order_by("name")
+    serializer_class = MicroGridSerializer
+    permission_classes = [role_policy(ALL_ROLES, ADMIN)]
+    prosumer_scope = "members"
+    filterset_fields = ["governorate"]
+    search_fields = ["name", "governorate"]
 
 
-class ResourceNodePlotSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ResourceNodePlot
-        fields = "__all__"
+class EnergyNodeViewSet(FullViewSet):
+    queryset = EnergyNode.objects.select_related("microgrid").order_by("node_code")
+    serializer_class = EnergyNodeSerializer
+    permission_classes = [role_policy(ALL_ROLES, ADMIN)]
+    prosumer_scope = "owner"
+    filterset_fields = {"microgrid": ["exact"], "microgrid__governorate": ["exact"], "site_type": ["exact"]}
+    search_fields = ["node_code"]
 
 
-class TelemetryReadingSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = TelemetryReading
-        fields = "__all__"
-
-
-class AnomalyAndForecastEventSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = AnomalyAndForecastEvent
-        fields = "__all__"
-
-
-class OnChainZKReceiptSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = OnChainZKReceipt
-        fields = "__all__"
-
-
-class AgentLoopExecutionSerializer(serializers.ModelSerializer):
-    zk_receipt = OnChainZKReceiptSerializer(read_only=True)
-
-    class Meta:
-        model = AgentLoopExecution
-        fields = "__all__"
-
-
-# ============================================================================
-# 4. DRF ViewSets & Darja Intent Webhook
-# ============================================================================
-class CooperativeUnitViewSet(viewsets.ModelViewSet):
-    queryset = CooperativeUnit.objects.all().order_by("-created_at")
-    serializer_class = CooperativeUnitSerializer
-    permission_classes = [IsCoopMember]
-
-
-class TelemetryReadingViewSet(viewsets.ModelViewSet):
+class TelemetryReadingViewSet(OwnNodeWriteMixin, AppendOnlyViewSet):
     queryset = TelemetryReading.objects.select_related("node").order_by("-timestamp")
     serializer_class = TelemetryReadingSerializer
-    permission_classes = [IsCoopMember]
+    permission_classes = [role_policy(ALL_ROLES, WRITERS)]
+    prosumer_scope = "node__owner"
+    save_extra = {"ingestion_protocol": "REST"}
+    filterset_fields = {"node__node_code": ["exact"], "metric_type": ["exact"], "timestamp": ["gte", "lte"]}
+    ordering_fields = ["timestamp"]
+
+    def get_serializer(self, *args, **kwargs):
+        if isinstance(kwargs.get("data"), list):  # bulk ingestion: POST a JSON list
+            kwargs["many"] = True
+        return super().get_serializer(*args, **kwargs)
 
 
-class AnomalyAndForecastEventViewSet(viewsets.ModelViewSet):
+class AnomalyViewSet(AppendOnlyViewSet):
     queryset = AnomalyAndForecastEvent.objects.select_related("node").order_by("-detected_at")
     serializer_class = AnomalyAndForecastEventSerializer
-    permission_classes = [IsRegionalAuditor]
+    permission_classes = [role_policy(ALL_ROLES, AGENT_ADMIN)]
+    prosumer_scope = "node__owner"
+    filterset_fields = {"node__node_code": ["exact"], "severity": ["exact"], "anomaly_type": ["exact"],
+                        "detected_at": ["gte", "lte"]}
 
 
-class OnChainZKReceiptViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = OnChainZKReceipt.objects.select_related("agent_execution").order_by("-block_number")
+class PumpScheduleViewSet(OwnNodeWriteMixin, FullViewSet):
+    queryset = PumpSchedule.objects.select_related("node").order_by("-created_at")
+    serializer_class = PumpScheduleSerializer
+    permission_classes = [role_policy(ALL_ROLES, WRITERS)]
+    prosumer_scope = "node__owner"
+    filterset_fields = {"node__node_code": ["exact"], "status": ["exact"]}
+
+
+class NetMeterSettlementViewSet(OwnNodeWriteMixin, FullViewSet):
+    queryset = NetMeterSettlement.objects.select_related("node").order_by("-period_end")
+    serializer_class = NetMeterSettlementSerializer
+    permission_classes = [role_policy(ALL_ROLES, WRITERS)]
+    prosumer_scope = "node__owner"
+    filterset_fields = {"node__node_code": ["exact"], "status": ["exact"],
+                        "period_start": ["gte"], "period_end": ["lte"]}
+
+
+class AgentExecutionViewSet(AppendOnlyViewSet):
+    queryset = AgentLoopExecution.objects.all().order_by("-created_at")
+    serializer_class = AgentLoopExecutionSerializer
+    permission_classes = [role_policy(AUDIT_VIEW, AGENT_ADMIN)]
+    filterset_fields = {"thread_id": ["exact"], "trigger_source": ["exact"]}
+
+
+class ZKReceiptViewSet(AppendOnlyViewSet):
+    queryset = OnChainZKReceipt.objects.all().order_by("-id")
     serializer_class = OnChainZKReceiptSerializer
-    permission_classes = [IsCoopMember]
+    permission_classes = [role_policy(AUDIT_VIEW, AGENT_ADMIN)]
+    filterset_fields = {"tx_hash": ["exact"], "network_name": ["exact"], "is_verified_on_chain": ["exact"]}
 
 
-@api_view(["POST"])
-@permission_classes([permissions.AllowAny])
-def darja_intent_webhook(request):
-    """
-    POST /api/v1/darja-intent/
-    Accepts a Tunisian Darja transcript and sensor telemetry snapshot,
-    executes the stateful LangGraph loop + FastMCP tool + ZK settlement skill,
-    and returns the structured execution trace and on-chain receipt.
-    """
-    payload = request.data
-    state_out = run_sovereign_agent_loop({
-        "thread_id": payload.get("thread_id", "drf-darja-webhook-001"),
-        "node_code": payload.get("node_code", "KAS-SBEITLA-PLOT-04"),
-        "darja_input": payload.get(
-            "darja_input",
-            "Ya khouya fi Kasserine el sonda habtet 28% wel skhana 37 darja, lazmenna maa urgent!",
-        ),
-        "moisture_pct": float(payload.get("moisture_pct", 28.4)),
-        "temp_c": float(payload.get("temp_c", 37.2)),
-        "flow_l_min": float(payload.get("flow_l_min", 182.0)),
-        "parsed_intent": {},
-        "anomaly_report": {},
-        "mcp_allocation": {},
-        "zk_receipt": {},
-        "skills_trace": [],
-        "final_explanation": "",
-    })
-    return Response(state_out, status=status.HTTP_200_OK)
+class DarjaIntentView(APIView):
+    """POST a farmer message (Darja / French) or a node alert -> runs the agent (contract C4)."""
+    permission_classes = [role_policy((), WRITERS)]
+
+    def post(self, request):
+        s = DarjaIntentSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        payload = dict(s.validated_data)
+        if "microgrid" not in payload and request.user.microgrid_id:
+            payload["microgrid"] = request.user.microgrid.name
+        result = call_agent(payload)
+        with transaction.atomic():
+            execution = AgentLoopExecution.objects.create(
+                thread_id=result["thread_id"], trigger_source=payload["trigger_source"],
+                darja_transcript=payload.get("text", ""), parsed_intent_json=result.get("parsed_intent", {}),
+                mcp_tools_invoked=result.get("mcp_tools_invoked", []), skills_executed=result.get("skills_executed", []),
+                trace_json=result.get("trace", []), final_recommendation=result.get("final_recommendation", ""),
+                confidence_score=result.get("confidence", 0.0))
+            if result.get("tx_hash") and result.get("commitment_hash"):
+                OnChainZKReceipt.objects.create(
+                    agent_execution=execution, zk_commitment_hash=result["commitment_hash"],
+                    public_inputs_json=result.get("mcp_decision", {}), tx_hash=result["tx_hash"],
+                    block_number=result.get("block_number", 0),
+                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
+        return Response({"execution_id": execution.id, **result})
+
+
+class ExternalIrradianceView(APIView):
+    """Called by the daily n8n Open-Meteo workflow: stores irradiance for the micro-grid's solar nodes."""
+    permission_classes = [role_policy((), AGENT_ADMIN)]
+
+    def post(self, request):
+        s = ExternalIrradianceSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = s.validated_data
+        grid = MicroGrid.objects.filter(Q(name__iexact=d["microgrid"]) | Q(governorate__iexact=d["microgrid"])).first()
+        if grid is None:
+            raise ValidationError({"microgrid": "Unknown micro-grid."})
+        ts = d.get("timestamp") or timezone.now()
+        created = TelemetryReading.objects.bulk_create([
+            TelemetryReading(node=n, timestamp=ts, metric_type="IRRADIANCE", value=d["irradiance_wm2"],
+                             ingestion_protocol="REST")
+            for n in grid.nodes.filter(panel_kwp__gt=0)])
+        return Response({"microgrid": grid.name, "readings_created": len(created)}, status=201)
