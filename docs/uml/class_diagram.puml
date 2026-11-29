@@ -1,0 +1,160 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+title SolarSouk-STEG - Domain model (Django ORM)
+
+class AbstractUser <<Django>>
+
+enum Role {
+  PROSUMER
+  STEG_AUDITOR
+  GRID_ADMIN
+  AGENT_SERVICE
+}
+enum SiteType {
+  FARM
+  SME
+  PUMP
+}
+enum MetricType {
+  GEN_KW
+  BATT_SOC
+  PUMP_KW
+  VOLTAGE
+  FEEDER_LOAD_PCT
+  IRRADIANCE
+}
+enum AnomalyType {
+  FEEDER_OVERLOAD
+  VOLTAGE_DEVIATION
+  OFFPEAK_PUMPING
+  GENERATION_DROP
+}
+enum Severity {
+  LOW
+  MEDIUM
+  CRITICAL
+}
+enum PumpStatus {
+  PROPOSED
+  APPROVED
+  ANCHORED
+  REJECTED
+}
+enum SettlementStatus {
+  PENDING
+  SETTLED
+  DISPUTED
+}
+
+class StakeholderUser {
+  role : Role
+  governorate : str {indexed}
+  wallet_address : str
+  preferred_dialect : str
+}
+
+class MicroGrid {
+  id : UUID
+  name : str {unique}
+  governorate : str {indexed}
+  feeder_capacity_kw : float
+  daily_export_limit_kwh : float
+  contract_address : str
+  created_at : datetime
+}
+
+class EnergyNode {
+  node_code : str {unique}
+  site_type : SiteType
+  panel_kwp : float
+  battery_kwh : float
+  pump_kw : float
+  is_pump_active : bool
+}
+
+class TelemetryReading {
+  timestamp : datetime {indexed}
+  metric_type : MetricType
+  value : float
+  ingestion_protocol : str
+  --
+  index(node, metric_type, -timestamp)
+}
+
+class AnomalyAndForecastEvent {
+  detected_at : datetime
+  anomaly_type : AnomalyType
+  severity : Severity
+  isolation_forest_score : float
+  forecasted_deficit_24h : float
+  --
+  index(node, -detected_at)
+  index(severity)
+}
+
+class AgentLoopExecution {
+  thread_id : str {indexed}
+  trigger_source : str
+  darja_transcript : text
+  parsed_intent_json : JSON
+  mcp_tools_invoked : JSON
+  skills_executed : JSON
+  trace_json : JSON
+  final_recommendation : text
+  confidence_score : float
+  created_at : datetime
+}
+
+class OnChainZKReceipt {
+  zk_commitment_hash : str {unique}
+  public_inputs_json : JSON
+  tx_hash : str {unique}
+  block_number : int
+  network_name : str
+  is_verified_on_chain : bool
+}
+
+class PumpSchedule {
+  id : UUID
+  start_time : time
+  end_time : time
+  pump_kw : float
+  status : PumpStatus
+  created_at : datetime
+  --
+  check(end_time > start_time)
+}
+
+class NetMeterSettlement {
+  id : UUID
+  period_start : date
+  period_end : date
+  kwh_exported : float
+  kwh_imported : float
+  tariff_millimes_per_kwh : int
+  net_amount_tnd : decimal
+  carbon_credits_kg : float
+  status : SettlementStatus
+  --
+  check(kwh >= 0)
+  check(period_end >= period_start)
+}
+
+StakeholderUser --|> AbstractUser
+
+MicroGrid "0..1" <-- "0..*" StakeholderUser : microgrid (members)
+MicroGrid "1" *-- "0..*" EnergyNode : nodes
+StakeholderUser "0..1" <-- "0..*" EnergyNode : owner
+
+EnergyNode "1" *-- "0..*" TelemetryReading : readings
+EnergyNode "1" *-- "0..*" AnomalyAndForecastEvent : anomalies
+EnergyNode "1" *-- "0..*" PumpSchedule : pump_schedules
+EnergyNode "1" *-- "0..*" NetMeterSettlement : settlements
+
+AgentLoopExecution "0..1" <-- "0..*" AnomalyAndForecastEvent : agent_execution
+AgentLoopExecution "0..1" <-- "0..*" PumpSchedule : agent_execution
+AgentLoopExecution "0..1" <-- "0..*" NetMeterSettlement : agent_execution
+AgentLoopExecution "1" -- "0..1" OnChainZKReceipt : zk_receipt
+@enduml
