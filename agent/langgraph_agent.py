@@ -3,6 +3,7 @@ from typing import TypedDict, List
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 
+from agent.ml_stub import score_reading
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
     PumpPeakShavingOptimizerSkill,
@@ -60,6 +61,19 @@ def node_mcp_decision(state: AgentState) -> dict:
     }
 
 
+def node_score(state: AgentState) -> dict:
+    """ML & Forecast (contrat C3). Scoré une seule fois, sur la situation d'origine."""
+    if state["attempts"] > 0:
+        return {"trace": state["trace"]}
+    before = state["mcp_decision"]["feeder_load_before_pct"]
+    r = score_reading(state["parsed_intent"]["node_code"], "FEEDER_LOAD", before)
+    out = f"score_reading: {r['severity']} (score {r['score']}, forecast_24h {r['forecast_24h']})"
+    return {
+        "anomaly_status": r["severity"],
+        "trace": state["trace"] + [{"node": "ml_score", "output": out}],
+    }
+
+
 def node_policy_gate(state: AgentState) -> dict:
     d = state["mcp_decision"]
     verdict = "PASS" if d.get("within_limit") else "FAIL"
@@ -96,8 +110,11 @@ def node_alert_auditor(state: AgentState) -> dict:
     )
     return {
         "final_recommendation": rec,
+        "confidence": 0.0,
         "trace": state["trace"] + [{"node": "alert_auditor", "output": rec}],
     }
+
+
 def node_zk_proof(state: AgentState) -> dict:
     d = state["mcp_decision"]
     within = d.get("within_limit", False)
@@ -116,16 +133,19 @@ def node_zk_proof(state: AgentState) -> dict:
     }
 
 
-
-
-
 def node_finalize(state: AgentState) -> dict:
+    node_code = state["parsed_intent"]["node_code"]
     shift = state["mcp_decision"]["pump_shift"]
-    rec = f"Shift {state['parsed_intent']['node_code']} from {shift['from']} to {shift['to']}"
+    if shift["from"] == shift["to"]:
+        rec = f"Keep {node_code} at {shift['from']} (already compatible with the solar window)"
+    else:
+        rec = f"Shift {node_code} from {shift['from']} to {shift['to']}"
     if state["attempts"] > 0:
         rec += f" (pump power reduced to {state['params']['pump_kw']} kW after {state['attempts']} re-plan(s))"
+    confidence = round(max(0.5, 0.95 - 0.15 * state["attempts"]), 2)
     return {
         "final_recommendation": rec,
+        "confidence": confidence,
         "trace": state["trace"] + [{"node": "finalize", "output": "Done"}],
     }
 
@@ -133,6 +153,7 @@ def node_finalize(state: AgentState) -> dict:
 workflow = StateGraph(AgentState)
 workflow.add_node("parse", node_parse_intent)
 workflow.add_node("decide", node_mcp_decision)
+workflow.add_node("score", node_score)
 workflow.add_node("gate", node_policy_gate)
 workflow.add_node("replan", node_replan)
 workflow.add_node("alert", node_alert_auditor)
@@ -141,7 +162,8 @@ workflow.add_node("finalize", node_finalize)
 
 workflow.set_entry_point("parse")
 workflow.add_edge("parse", "decide")
-workflow.add_edge("decide", "gate")
+workflow.add_edge("decide", "score")
+workflow.add_edge("score", "gate")
 workflow.add_conditional_edges(
     "gate", route_after_gate, {"prove": "prove", "replan": "replan", "alert": "alert"}
 )
@@ -168,13 +190,13 @@ def run_agent(payload: dict) -> dict:
         },
         "attempts": 0,
         "parsed_intent": {},
-        "anomaly_status": "CRITICAL",   # TODO : remplacer par le score d'Amina (C3)
+        "anomaly_status": "LOW",
         "mcp_decision": {},
         "commitment_hash": "",
         "tx_hash": "",
         "block_number": 0,
         "final_recommendation": "",
-        "confidence": 0.84,             # TODO : calculer une vraie confiance
+        "confidence": 0.0,
         "trace": [],
     }
 
