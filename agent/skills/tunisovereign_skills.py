@@ -1,5 +1,6 @@
 """Skills modulaires SolarSouk (Track 7)."""
-import random
+import hashlib
+import secrets
 import re
 
 from mcp_server.tunisovereign_mcp import (
@@ -7,6 +8,11 @@ from mcp_server.tunisovereign_mcp import (
     compute_pump_schedule,
     estimate_carbon_credits,
 )
+def _local_commitment(node_code: str, reading: float, quota: float, salt: str) -> str:
+    """C = SHA-256(node_code | reading | quota | salt). Provisoire : sera remplacé
+    par la fonction officielle de Ritej."""
+    data = f"{node_code}|{reading:.1f}|{quota:.1f}|{salt}"
+    return "0x" + hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def _parse_start_time(text: str) -> str:
@@ -77,17 +83,17 @@ class PumpPeakShavingOptimizerSkill:
             "carbon_credits_kg": carbon,
         }
 
-
 class ZKGreenEnergyOriginProverSkill:
-    """Skill 3 : engagement ZK (mock pour l'instant, à remplacer à l'étape suivante)."""
+    """Skill 3 : engagement cryptographique (le tx_hash reste mock jusqu'au code de Ritej)."""
 
     def __init__(self):
         self.skill_name = "ZKGreenEnergyOriginProverSkill"
 
-    def execute(self, node_code: str, within_limit: bool) -> dict:
+    def execute(self, node_code: str, within_limit: bool, reading: float = 0.0, quota: float = 92.0) -> dict:
         if not within_limit:
             return {"commitment_hash": None, "tx_hash": None, "block_number": None}
 
-        commitment = "0x" + "".join([str(random.randint(0, 9)) for _ in range(64)])
-        tx_hash = "0x" + "".join([str(random.randint(0, 9)) for _ in range(64)])
-        return {"commitment_hash": commitment, "tx_hash": tx_hash, "block_number": 12}
+        salt = secrets.token_hex(16)  # secret, gardé hors chaîne
+        commitment = _local_commitment(node_code, reading, quota, salt)
+        tx_hash = "0x" + secrets.token_hex(32)  # mock jusqu'à anchor_settlement (C6)
+        return {"commitment_hash": commitment, "tx_hash": tx_hash, "block_number": 12, "salt": salt}

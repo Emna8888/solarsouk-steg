@@ -98,18 +98,25 @@ def node_alert_auditor(state: AgentState) -> dict:
         "final_recommendation": rec,
         "trace": state["trace"] + [{"node": "alert_auditor", "output": rec}],
     }
-
-
 def node_zk_proof(state: AgentState) -> dict:
-    within = state["mcp_decision"].get("within_limit", False)
+    d = state["mcp_decision"]
+    within = d.get("within_limit", False)
     skill = ZKGreenEnergyOriginProverSkill()
-    receipt = skill.execute(state["parsed_intent"]["node_code"], within)
+    receipt = skill.execute(
+        state["parsed_intent"]["node_code"],
+        within,
+        reading=d["feeder_load_after_pct"],
+        quota=FEEDER_LIMIT_PCT,
+    )
     return {
         "commitment_hash": receipt["commitment_hash"] or "",
         "tx_hash": receipt["tx_hash"] or "",
         "block_number": receipt["block_number"] or 0,
         "trace": state["trace"] + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name}"}],
     }
+
+
+
 
 
 def node_finalize(state: AgentState) -> dict:
