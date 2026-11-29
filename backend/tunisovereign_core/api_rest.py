@@ -152,15 +152,15 @@ class DarjaIntentView(APIView):
         with transaction.atomic():
             execution = AgentLoopExecution.objects.create(
                 thread_id=result["thread_id"], trigger_source=payload["trigger_source"],
-                darja_transcript=payload.get("text", ""), parsed_intent_json=result.get("parsed_intent", {}),
-                mcp_tools_invoked=result.get("mcp_tools_invoked", []), skills_executed=result.get("skills_executed", []),
-                trace_json=result.get("trace", []), final_recommendation=result.get("final_recommendation", ""),
-                confidence_score=result.get("confidence", 0.0))
+                darja_transcript=payload.get("text", ""), parsed_intent_json=result.get("parsed_intent") or {},
+                mcp_tools_invoked=result.get("mcp_tools_invoked") or [], skills_executed=result.get("skills_executed") or [],
+                trace_json=result.get("trace") or [], final_recommendation=result.get("final_recommendation") or "",
+                confidence_score=result.get("confidence") or 0.0)
             if result.get("tx_hash") and result.get("commitment_hash"):
                 OnChainZKReceipt.objects.create(
                     agent_execution=execution, zk_commitment_hash=result["commitment_hash"],
-                    public_inputs_json=result.get("mcp_decision", {}), tx_hash=result["tx_hash"],
-                    block_number=result.get("block_number", 0),
+                    public_inputs_json=result.get("mcp_decision") or {}, tx_hash=result["tx_hash"],
+                    block_number=result.get("block_number") or 0,
                     network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
         return Response({"execution_id": execution.id, **result})
 

@@ -1,6 +1,25 @@
-"""Calls the LangGraph agent (contract C4). Falls back to a mock until agent.run_agent exists."""
+"""Calls the LangGraph agent (contract C4).
+
+Uses agent.langgraph_agent.run_agent(payload) when it exists. Until then it falls back to a mock
+(logged as a warning, and the response carries "mock": true).
+Set AGENT_STRICT=1 in .env to raise the real error instead of falling back (use it for integration and the demo).
+
+payload: {"trigger_source": "Darja_Voice|gRPC_Anomaly|Scheduled_Audit",
+          "text": str (optional), "node_code": str (optional), "microgrid": str}
+"""
+import importlib
+import logging
+import os
 import secrets
+import sys
 import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]  # repo root, where the `agent/` package lives
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+logger = logging.getLogger(__name__)
 
 
 def _mock_agent(payload):
@@ -25,7 +44,11 @@ def _mock_agent(payload):
 
 def call_agent(payload):
     try:
-        from agent.langgraph_agent import run_agent
-    except ImportError:
+        module = importlib.import_module("agent.langgraph_agent")
+        run = getattr(module, "run_agent")
+    except (ImportError, AttributeError) as exc:
+        if os.environ.get("AGENT_STRICT") == "1":
+            raise
+        logger.warning("Agent unavailable (%s): using the mock agent", exc)
         return _mock_agent(payload)
-    return run_agent(payload)
+    return run(payload)
