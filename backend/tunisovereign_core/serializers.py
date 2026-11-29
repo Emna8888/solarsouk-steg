@@ -170,6 +170,10 @@ class DarjaIntentSerializer(serializers.Serializer):
     node_code = serializers.CharField(required=False)
     microgrid = serializers.CharField(required=False)
     trigger_source = serializers.ChoiceField(choices=["Darja_Voice", "gRPC_Anomaly", "Scheduled_Audit"], default="Darja_Voice")
+    # optional metrics forwarded to the agent (defaults live in the agent)
+    feeder_load_pct = serializers.FloatField(required=False, min_value=0, max_value=300)
+    pump_kw = serializers.FloatField(required=False, min_value=0, max_value=1000)
+    forecast_gen_kw = serializers.FloatField(required=False, min_value=0, max_value=10000)
 
     def validate_node_code(self, v):
         if not EnergyNode.objects.filter(node_code=v).exists():
