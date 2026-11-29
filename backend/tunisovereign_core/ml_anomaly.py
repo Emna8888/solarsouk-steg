@@ -1,55 +1,264 @@
+
 import numpy as np
+from collections import defaultdict, deque
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import precision_score, recall_score, f1_score
 
 
+METRIC_TYPES = [
+    "GEN_KW",
+    "BATT_SOC",
+    "PUMP_KW",
+    "VOLTAGE",
+    "FEEDER_LOAD_PCT",
+    "IRRADIANCE",
+]
+
+
 class TunisianTelemetryAnomalyEngine:
-    '''
-    Dual ML Anomaly Detector (IsolationForest + Rolling Z-Score)
-    with a reproducible Precision / Recall / F1-Score evaluation harness.
-    '''
-    def __init__(self, contamination: float = 0.08, random_state: int = 42):
+    """
+    SolarSouk-STEG anomaly detector:
+    Isolation Forest + rolling Z-score.
+    """
+
+    def __init__(
+        self,
+        contamination: float = 0.05,
+        random_state: int = 42,
+        window_size: int = 12,
+        z_threshold: float = 3.0,
+    ):
         self.model = IsolationForest(
             n_estimators=150,
             contamination=contamination,
             random_state=random_state,
         )
+        self.window_size = window_size
+        self.z_threshold = z_threshold
+        self.history = defaultdict(
+            lambda: deque(maxlen=self.window_size)
+        )
+        self.is_fitted = False
 
-    def fit_and_evaluate_synthetic_benchmark(self, n_samples: int = 500) -> dict:
+    @staticmethod
+    def _make_features(readings):
+        """Convert readings into a consistent six-feature vector."""
+        return [
+            float(readings.get(metric, 0.0))
+            for metric in METRIC_TYPES
+        ]
+
+    def fit(self, normal_readings):
+        """
+        Train on a collection of normal readings.
+        Each item is a dict containing the six solar metrics.
+        """
+        if len(normal_readings) < 2:
+            raise ValueError("At least two readings are required to fit.")
+
+        X = np.asarray(
+            [self._make_features(r) for r in normal_readings],
+            dtype=float,
+        )
+
+        self.model.fit(X)
+        self.is_fitted = True
+        return self
+
+    def rolling_z_score(self, metric_type, value, node_code="default"):
+        """
+        Compare a value with previous values of the same metric
+        for the same node. The current value is not included in
+        its own baseline.
+        """
+        key = (node_code, metric_type)
+        previous = self.history[key]
+
+        score = 0.0
+        is_anomaly = False
+
+        if len(previous) >= 3:
+            values = np.asarray(previous, dtype=float)
+            mean = float(np.mean(values))
+            std = float(np.std(values))
+
+            if std > 1e-9:
+                score = abs(float(value) - mean) / std
+                is_anomaly = score >= self.z_threshold
+            else:
+                # A constant baseline should still detect a
+                # substantial change from that baseline.
+                is_anomaly = not np.isclose(
+                    float(value), mean, atol=1e-6
+                )
+                score = (
+                    float("inf")
+                    if is_anomaly
+                    else 0.0
+                )
+
+        previous.append(float(value))
+
+        return {
+            "is_anomaly": bool(is_anomaly),
+            "z_score": (
+                round(score, 4)
+                if np.isfinite(score)
+                else None
+            ),
+        }
+
+    def score_reading(self, reading):
+        """
+        Score one incoming telemetry packet.
+
+        Isolation Forest requires a fitted model. Rolling Z-score
+        works online using previous values of the same metric.
+        """
+        metric = reading["metric_type"]
+        value = float(reading["value"])
+        node_code = reading.get("node_code", "default")
+
+        if metric not in METRIC_TYPES:
+            raise ValueError(f"Unsupported metric: {metric}")
+
+        z_result = self.rolling_z_score(
+            metric,
+            value,
+            node_code=node_code,
+        )
+
+        # Domain rules detect known critical electrical events.
+        rule_anomaly = (
+            (metric == "FEEDER_LOAD_PCT" and value > 100)
+            or (metric == "VOLTAGE" and value < 200)
+        )
+
+        isolation_anomaly = False
+        if self.is_fitted:
+            features = self._make_features(reading)
+            prediction = self.model.predict([features])[0]
+            isolation_anomaly = prediction == -1
+
+        detected = (
+            rule_anomaly
+            or z_result["is_anomaly"]
+            or isolation_anomaly
+        )
+
+        return {
+            "is_anomaly": bool(detected),
+            "rule_anomaly": bool(rule_anomaly),
+            "rolling_z_anomaly": z_result["is_anomaly"],
+            "z_score": z_result["z_score"],
+            "isolation_forest_anomaly": bool(isolation_anomaly),
+        }
+
+    def fit_and_evaluate_synthetic_benchmark(
+        self, n_samples: int = 500
+    ) -> dict:
+        """
+        Reproducible synthetic benchmark.
+
+        Labels are used only to evaluate predictions, not as features.
+        """
+        if n_samples < 20:
+            raise ValueError("Use at least 20 samples.")
+
         rng = np.random.default_rng(42)
-        hours = np.linspace(0, 72, n_samples)
-        # Normal diurnal Tunisian semi-arid pattern: moisture (%), temp (C), flow (L/min)
-        moisture = 58.0 + 6.0 * np.sin(2 * np.pi * hours / 24.0) + rng.normal(0, 1.8, n_samples)
-        temp = 26.0 - 5.0 * np.cos(2 * np.pi * hours / 24.0) + rng.normal(0, 1.1, n_samples)
-        flow = 120.0 + 15.0 * np.sin(2 * np.pi * hours / 12.0) + rng.normal(0, 4.0, n_samples)
+        hours = np.arange(n_samples) % 24
+        daylight = np.maximum(
+            0.0,
+            np.sin(np.pi * (hours - 6) / 12.0),
+        )
+        irradiance = np.clip(
+            900.0 * daylight + rng.normal(0, 20, n_samples),
+            0,
+            1000,
+        )
+        gen_kw = np.maximum(
+            0.0,
+            12.0 * irradiance / 1000.0
+            + rng.normal(0, 0.25, n_samples),
+        )
+        batt_soc = np.clip(
+            60 + 15 * np.sin(2 * np.pi * hours / 24)
+            + rng.normal(0, 2, n_samples),
+            15,
+            100,
+        )
+        pump_kw = np.maximum(
+            0.0, 5.0 + rng.normal(0, 0.5, n_samples)
+        )
+        voltage = 230.0 + rng.normal(0, 2, n_samples)
+        feeder_load = (
+            55.0 + 15.0 * daylight + rng.normal(0, 3, n_samples)
+        )
+
+        X = np.column_stack([
+            gen_kw,
+            batt_soc,
+            pump_kw,
+            voltage,
+            feeder_load,
+            irradiance,
+        ])
 
         y_true = np.zeros(n_samples, dtype=int)
-        # Inject 40 true anomalies (pipe burst drops, Sirocco heat spikes, unauthorized pumping)
-        anomaly_indices = rng.choice(n_samples, size=40, replace=False)
-        for idx in anomaly_indices:
-            y_true[idx] = 1
-            moisture[idx] -= rng.uniform(18.0, 28.0)
-            temp[idx] += rng.uniform(8.0, 14.0)
-            flow[idx] += rng.uniform(55.0, 95.0)
+        anomaly_count = max(3, int(n_samples * 0.06))
+        anomaly_indices = rng.choice(
+            n_samples,
+            size=anomaly_count,
+            replace=False,
+        )
 
-        X = np.column_stack([moisture, temp, flow])
+        for idx in anomaly_indices:
+            scenario = idx % 3
+            y_true[idx] = 1
+
+            if scenario == 0:
+                feeder_load[idx] = 112.0
+                X[idx, 4] = 112.0
+            elif scenario == 1:
+                voltage[idx] = 175.0
+                X[idx, 3] = 175.0
+            else:
+                # Generation failure under strong sunlight.
+                irradiance[idx] = 850.0
+                gen_kw[idx] = 0.0
+                X[idx, 0] = 0.0
+                X[idx, 5] = 850.0
+
+        # Fit on the generated dataset and predict its anomalies.
+        # This is a smoke benchmark, not a held-out generalization test.
         preds_raw = self.model.fit_predict(X)
         y_pred = (preds_raw == -1).astype(int)
 
-        precision = round(float(precision_score(y_true, y_pred, zero_division=0)), 4)
-        recall = round(float(recall_score(y_true, y_pred, zero_division=0)), 4)
-        f1 = round(float(f1_score(y_true, y_pred, zero_division=0)), 4)
+        self.is_fitted = True
+
         return {
-            "samples": n_samples,
+            "samples": int(n_samples),
             "injected_anomalies": int(y_true.sum()),
             "detected_anomalies": int(y_pred.sum()),
-            "precision": precision,
-            "recall": recall,
-            "f1_score": f1,
+            "precision": round(
+                float(precision_score(
+                    y_true, y_pred, zero_division=0
+                )), 4
+            ),
+            "recall": round(
+                float(recall_score(
+                    y_true, y_pred, zero_division=0
+                )), 4
+            ),
+            "f1_score": round(
+                float(f1_score(
+                    y_true, y_pred, zero_division=0
+                )), 4
+            ),
         }
 
 
 if __name__ == "__main__":
     engine = TunisianTelemetryAnomalyEngine()
     metrics = engine.fit_and_evaluate_synthetic_benchmark()
-    print("ML Anomaly Evaluation Metrics:", metrics)
+    print("Solar anomaly evaluation metrics:", metrics)
