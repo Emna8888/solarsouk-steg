@@ -68,10 +68,14 @@ def check_feeder_headroom(
     hour: str,
     base_load_pct: float = 80.0,
     capacity_kw: float = 100.0,
+    solar_kw: float = 50.0,
 ) -> dict:
-    """Charge du feeder après ajout de la pompe. Dans la fenêtre solaire, la pompe
-    est alimentée par le solaire local : elle ne charge pas le réseau."""
-    net_extra_kw = 0.0 if _in_solar_window(hour) else extra_kw
+    """Charge du feeder après ajout de la pompe. Dans la fenêtre solaire, le solaire
+    local couvre la pompe jusqu'à solar_kw ; le reste est tiré du réseau."""
+    if _in_solar_window(hour):
+        net_extra_kw = max(0.0, extra_kw - solar_kw)
+    else:
+        net_extra_kw = extra_kw
     load_pct = round(base_load_pct + net_extra_kw / capacity_kw * 100.0, 1)
     return {
         "feeder_id": feeder_id,

@@ -65,8 +65,8 @@ class PumpPeakShavingOptimizerSkill:
         schedule = compute_pump_schedule(node_code, requested, forecast_gen_kw)
         optimized = schedule["optimized_start"]
 
-        before = check_feeder_headroom(feeder_id, extra_kw, requested, base_load_pct)
-        after = check_feeder_headroom(feeder_id, extra_kw, optimized, base_load_pct)
+        before = check_feeder_headroom(feeder_id, extra_kw, requested, base_load_pct, solar_kw=forecast_gen_kw)
+        after = check_feeder_headroom(feeder_id, extra_kw, optimized, base_load_pct, solar_kw=forecast_gen_kw)
         carbon = estimate_carbon_credits(pump_kwh, governorate)
 
         return {
