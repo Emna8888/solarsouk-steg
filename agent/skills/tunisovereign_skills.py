@@ -1,128 +1,93 @@
+"""Skills modulaires SolarSouk (Track 7)."""
+import random
+import re
+
+from mcp_server.tunisovereign_mcp import (
+    check_feeder_headroom,
+    compute_pump_schedule,
+    estimate_carbon_credits,
+)
+
+
+def _parse_start_time(text: str) -> str:
+    """Extrait l'heure demandée : '18:00', '18h', '18h30'. Sinon 'soir' = 18:00."""
+    t = text.lower()
+    m = re.search(r"(?<!\d)(\d{1,2})\s*[:h]\s*(\d{2})?(?!\d)", t)
+    if m:
+        h, mn = int(m.group(1)), int(m.group(2) or 0)
+        if 0 <= h <= 23 and 0 <= mn <= 59:
+            return f"{h:02d}:{mn:02d}"
+    if "soir" in t:
+        return "18:00"
+    m = re.search(r"(?<!\d)(\d{1,2})(?!\d)", t)
+    if m and 0 <= int(m.group(1)) <= 23:
+        return f"{int(m.group(1)):02d}:00"
+    return "12:00"
+
+
 class DarjaIntentParserSkill:
-    """Skill 1: Parse le texte Darja/Français pour en extraire l'intention."""
+    """Skill 1 : texte Darja/Français -> intention structurée."""
+
     def __init__(self):
         self.skill_name = "DarjaIntentParserSkill"
 
-    def execute(self, text: str, default_node: str) -> dict:
-        # Logique simple de parsing
-        requested_start = "18:00" if "18" in text or "soir" in text else "12:00"
-        device = "pump" if "pompa" in text or "pompe" in text or "pump" in text else "unknown"
-        
+    def execute(self, text: str, default_node: str, microgrid: str = None) -> dict:
+        t = text.lower()
+        device = "pump" if any(w in t for w in ("pompa", "pompe", "pump")) else "unknown"
         return {
+            "microgrid": microgrid,
             "device": device,
-            "requested_start": requested_start,
+            "requested_start": _parse_start_time(text),
             "node_code": default_node,
-            "original_text": text
+            "original_text": text,
         }
 
+
 class PumpPeakShavingOptimizerSkill:
-    """Skill 2: Décide du décalage de la pompe pour éviter la surcharge du réseau (Feeder)."""
+    """Skill 2 : décide le décalage de la pompe en appelant les outils MCP."""
+
     def __init__(self):
         self.skill_name = "PumpPeakShavingOptimizerSkill"
 
-    def execute(self, intent: dict, feeder_load_pct: float = 95.0) -> dict:
+    def execute(
+        self,
+        intent: dict,
+        base_load_pct: float = 80.0,
+        extra_kw: float = 15.0,
+        forecast_gen_kw: float = 50.0,
+        pump_kwh: float = 100.0,
+    ) -> dict:
         requested = intent.get("requested_start", "18:00")
-        optimized = "11:00" if requested == "18:00" else requested
-        
+        node_code = intent.get("node_code", "TOZ-FARM-01")
+        governorate = intent.get("microgrid") or "Tozeur"
+        feeder_id = f"FEEDER-{node_code.split('-')[0]}-01"
+
+        schedule = compute_pump_schedule(node_code, requested, forecast_gen_kw)
+        optimized = schedule["optimized_start"]
+
+        before = check_feeder_headroom(feeder_id, extra_kw, requested, base_load_pct)
+        after = check_feeder_headroom(feeder_id, extra_kw, optimized, base_load_pct)
+        carbon = estimate_carbon_credits(pump_kwh, governorate)
+
         return {
             "pump_shift": {"from": requested, "to": optimized},
-            "feeder_load_before_pct": feeder_load_pct,
-            "feeder_load_after_pct": 71.0 if optimized != requested else feeder_load_pct,
-            "within_limit": True,
-            "carbon_credits_kg": 42.5
+            "feeder_load_before_pct": before["load_after_pct"],
+            "feeder_load_after_pct": after["load_after_pct"],
+            "within_limit": after["within_limit"],
+            "carbon_credits_kg": carbon,
         }
 
+
 class ZKGreenEnergyOriginProverSkill:
-    """Skill 3: Génère l'engagement cryptographique ZK (Mock pour l'instant)."""
+    """Skill 3 : engagement ZK (mock pour l'instant, à remplacer à l'étape suivante)."""
+
     def __init__(self):
         self.skill_name = "ZKGreenEnergyOriginProverSkill"
 
     def execute(self, node_code: str, within_limit: bool) -> dict:
-        import random
         if not within_limit:
             return {"commitment_hash": None, "tx_hash": None, "block_number": None}
-        
+
         commitment = "0x" + "".join([str(random.randint(0, 9)) for _ in range(64)])
         tx_hash = "0x" + "".join([str(random.randint(0, 9)) for _ in range(64)])
-        
-        return {
-            "commitment_hash": commitment,
-            "tx_hash": tx_hash,
-            "block_number": 12
-        }
-
-
-
-
-
-
-"""import hashlib
-import json
-from dataclasses import dataclass
-
-
-@dataclass
-class DarjaDialectParserSkill:
-    '''Skill 1: Parses Tunisian Darja (Arabic/Arabizi/French mix) voice transcripts or SMS into structured intents.'''
-    skill_name: str = "DarjaDialectParserSkill"
-
-    def execute(self, raw_darja_text: str, default_gov: str = "Kasserine") -> dict:
-        text_lower = raw_darja_text.lower()
-        urgent = any(w in text_lower for w in ["atchan", "habtet", "fuit", "aks", "urgent", "chah", "maach"])
-        gov = default_gov
-        for g in ["kasserine", "sidi bouzid", "gafsa", "kairouan", "tozeur", "sfax", "beja"]:
-            if g in text_lower:
-                gov = g.title().replace(" ", "_")
-                break
-        return {
-            "skill": self.skill_name,
-            "detected_dialect": "ar-TN (Tunisian Darja)",
-            "governorate": gov,
-            "intent_type": "URGENT_QUOTA_AND_ANOMALY_CHECK" if urgent else "ROUTINE_STATUS_QUERY",
-            "requested_units": 3200.0 if urgent else 1800.0,
-            "raw_excerpt": raw_darja_text[:120],
-        }
-
-
-@dataclass
-class TelemetryAnomalySkill:
-    '''Skill 2: Evaluates incoming sensor/dispensation telemetry using IsolationForest & Z-Score rules.'''
-    skill_name: str = "TelemetryAnomalySkill"
-
-    def execute(self, moisture_pct: float, temp_c: float, flow_l_min: float) -> dict:
-        is_anomaly = moisture_pct < 35.0 or temp_c > 35.0 or flow_l_min > 175.0
-        severity = "CRITICAL" if (moisture_pct < 30.0 or flow_l_min > 190.0) else ("MEDIUM" if is_anomaly else "LOW")
-        score = round(max(0.05, min(0.99, (45.0 - moisture_pct) / 30.0 + max(0.0, temp_c - 30.0) / 25.0)), 3)
-        return {
-            "skill": self.skill_name,
-            "is_anomaly": is_anomaly,
-            "severity": severity,
-            "anomaly_confidence": score,
-            "diagnosis": "Sudden moisture drop + thermal stress detected" if is_anomaly else "Normal operating envelope",
-        }
-
-
-@dataclass
-class ZKContractSettlementSkill:
-    '''Skill 3: Generates a privacy-preserving ZK salted commitment hash and anchors it on-chain.'''
-    skill_name: str = "ZKContractSettlementSkill"
-
-    def execute(self, node_code: str, governorate: str, approved_units: float, max_quota: float, thread_id: str) -> dict:
-        assert approved_units <= max_quota, "Cannot generate valid ZK range commitment when approved_units > max_quota"
-        private_witness = f"{node_code}|{approved_units:.2f}|{max_quota:.2f}|tunisovereign-zk-salt-2026"
-        commitment_hash = "0x" + hashlib.sha256(private_witness.encode("utf-8")).hexdigest()
-        tx_payload = f"{commitment_hash}|{governorate}|{thread_id}"
-        simulated_tx_hash = "0x" + hashlib.sha256(tx_payload.encode("utf-8")).hexdigest()
-        return {
-            "skill": self.skill_name,
-            "zk_commitment_hash": commitment_hash,
-            "tx_hash": simulated_tx_hash,
-            "block_number": 1024,
-            "network": "Foundry-Anvil-Local (ChainID 31337)",
-            "public_inputs": {
-                "governorate": governorate,
-                "approved_units": approved_units,
-                "max_quota": max_quota,
-                "quota_compliance_verified": True,
-            },
-        }"""
+        return {"commitment_hash": commitment, "tx_hash": tx_hash, "block_number": 12}
