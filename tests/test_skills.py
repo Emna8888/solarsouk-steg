@@ -1,3 +1,4 @@
+import agent.skills.tunisovereign_skills as skills_module
 from agent.langgraph_agent import run_agent
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
@@ -109,3 +110,24 @@ def test_agent_alerts_auditor_when_feeder_saturated():
     assert r["tx_hash"] is None
     assert r["final_recommendation"].startswith("REFUSED")
     assert r["confidence"] == 0.0
+# ---------- Parseur Darja : LLM avec repli sur les règles (sans réseau) ----------
+
+def test_parser_uses_llm_answer_when_valid(monkeypatch):
+    monkeypatch.setattr(skills_module, "chat_json", lambda system, user: {"device": "pump", "requested_start": "18:00"})
+    r = DarjaIntentParserSkill().execute("nheb nchaghel el pompa ala 6 el achiya", NODE)
+    assert r["parser"] == "llm"
+    assert r["requested_start"] == "18:00"
+
+
+def test_parser_falls_back_when_llm_unavailable(monkeypatch):
+    monkeypatch.setattr(skills_module, "chat_json", lambda system, user: None)
+    r = DarjaIntentParserSkill().execute("pompa 18:00", NODE)
+    assert r["parser"] == "rules"
+    assert r["requested_start"] == "18:00"
+
+
+def test_parser_rejects_invalid_llm_answer(monkeypatch):
+    monkeypatch.setattr(skills_module, "chat_json", lambda system, user: {"device": "pump", "requested_start": "25:99"})
+    r = DarjaIntentParserSkill().execute("pompa 18:00", NODE)
+    assert r["parser"] == "rules"
+    assert r["requested_start"] == "18:00"

@@ -1,13 +1,16 @@
 """Skills modulaires SolarSouk (Track 7)."""
 import hashlib
-import secrets
 import re
+import secrets
 
+from agent.llm import chat_json
 from mcp_server.tunisovereign_mcp import (
     check_feeder_headroom,
     compute_pump_schedule,
     estimate_carbon_credits,
 )
+
+
 def _local_commitment(node_code: str, reading: float, quota: float, salt: str) -> str:
     """C = SHA-256(node_code | reading | quota | salt). Provisoire : sera remplacé
     par la fonction officielle de Ritej."""
@@ -31,21 +34,54 @@ def _parse_start_time(text: str) -> str:
     return "12:00"
 
 
+_SYSTEM_PROMPT = (
+    "Tu extrais l'intention d'un message en darija tunisienne, arabizi ou français "
+    "adressé à un système de gestion de pompe d'irrigation solaire. "
+    'Réponds uniquement en JSON : {"device": "pump" ou "unknown", '
+    '"requested_start": "HH:MM"} (format 24h). '
+    '"ce soir" ou "el achiya" = 18:00. Si aucune heure n\'est donnée, utilise "12:00".'
+)
+
+
+def _valid_time(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value) is not None
+
+
 class DarjaIntentParserSkill:
-    """Skill 1 : texte Darja/Français -> intention structurée."""
+    """Skill 1 : texte Darja/Français -> intention structurée (LLM, repli sur des règles)."""
 
     def __init__(self):
         self.skill_name = "DarjaIntentParserSkill"
 
-    def execute(self, text: str, default_node: str, microgrid: str = None) -> dict:
+    def _parse_rules(self, text: str) -> dict:
         t = text.lower()
-        device = "pump" if any(w in t for w in ("pompa", "pompe", "pump")) else "unknown"
+        return {
+            "device": "pump" if any(w in t for w in ("pompa", "pompe", "pump")) else "unknown",
+            "requested_start": _parse_start_time(text),
+        }
+
+    def _parse_llm(self, text: str):
+        out = chat_json(_SYSTEM_PROMPT, text)
+        if (
+            isinstance(out, dict)
+            and out.get("device") in ("pump", "unknown")
+            and _valid_time(out.get("requested_start"))
+        ):
+            return {"device": out["device"], "requested_start": out["requested_start"]}
+        return None
+
+    def execute(self, text: str, default_node: str, microgrid: str = None) -> dict:
+        parsed = self._parse_llm(text)
+        parser = "llm"
+        if parsed is None:
+            parsed, parser = self._parse_rules(text), "rules"
         return {
             "microgrid": microgrid,
-            "device": device,
-            "requested_start": _parse_start_time(text),
+            "device": parsed["device"],
+            "requested_start": parsed["requested_start"],
             "node_code": default_node,
             "original_text": text,
+            "parser": parser,
         }
 
 
@@ -82,6 +118,7 @@ class PumpPeakShavingOptimizerSkill:
             "within_limit": after["within_limit"],
             "carbon_credits_kg": carbon,
         }
+
 
 class ZKGreenEnergyOriginProverSkill:
     """Skill 3 : engagement cryptographique (le tx_hash reste mock jusqu'au code de Ritej)."""
