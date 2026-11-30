@@ -1,78 +1,105 @@
-try:
-    from mcp.server.fastmcp import FastMCP
-except ImportError:
-    class FastMCP:
-        '''Lightweight fallback decorator shim when running outside the Docker/MCP venv.'''
-        def __init__(self, name: str):
-            self.name = name
-        def resource(self, uri: str):
-            def decorator(fn):
-                return fn
-            return decorator
-        def tool(self):
-            def decorator(fn):
-                return fn
-            return decorator
-        def prompt(self):
-            def decorator(fn):
-                return fn
-            return decorator
-        def run(self):
-            print(f"[{self.name}] FastMCP Server initialized (install 'mcp' package for stdio/SSE transport).")
+"""Serveur MCP SolarSouk (Track 7) - contrat C5."""
+from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("TuniSovereign-MCP-Server")
+mcp = FastMCP("SolarSouk-MCP")
 
-GOVERNORATE_POLICIES = {
-    "Kasserine": {"max_daily_quota": 4200.0, "critical_threshold": 35.0, "priority_tier": "Priority-A (Interior Aquifer)"},
-    "Sidi_Bouzid": {"max_daily_quota": 4500.0, "critical_threshold": 33.0, "priority_tier": "Priority-A (Agricultural Basin)"},
-    "Gafsa": {"max_daily_quota": 3800.0, "critical_threshold": 36.0, "priority_tier": "Priority-A (Mining & Oasis Basin)"},
-    "Kairouan": {"max_daily_quota": 4400.0, "critical_threshold": 34.0, "priority_tier": "Priority-A (Central Plain)"},
-    "Tozeur": {"max_daily_quota": 4000.0, "critical_threshold": 35.0, "priority_tier": "Priority-A (Southern Oasis / Solar)"},
-    "Tunis": {"max_daily_quota": 5000.0, "critical_threshold": 30.0, "priority_tier": "Standard-Urban"},
-}
+# Constantes de la politique (une seule source de vérité)
+FEEDER_LIMIT_PCT = 92.0
+SOLAR_START_H, SOLAR_END_H = 10, 15          # fenêtre solaire 10h-15h
+SOLAR_TARGET_START = "11:00"
+CARBON_KG_PER_KWH = 0.45
+DEFAULT_TARIFF = 210
+TARIFFS_MILLIMES = {"Tozeur": 210, "Kebili": 205, "Tataouine": 215, "Sfax": 220}
 
 
-@mcp.resource("tunisovereign://governorate/{governorate}/quota-policy")
-def get_governorate_quota_policy(governorate: str) -> dict:
-    '''Exposes official Tunisian governorate resource quota rules and thresholds.'''
-    return GOVERNORATE_POLICIES.get(
-        governorate,
-        {"max_daily_quota": 4000.0, "critical_threshold": 35.0, "priority_tier": "Standard"},
-    )
+def _hour(hhmm: str) -> int:
+    return int(hhmm.split(":")[0])
 
 
-@mcp.tool()
-def calculate_sovereign_quota_allocation(
-    governorate: str,
-    current_metric_value: float,
-    ambient_temp_c: float = 31.0,
-    requested_units: float = 1200.0,
-) -> dict:
-    '''Deterministic MCP tool calculating optimal compliant resource allocation.'''
-    policy = get_governorate_quota_policy(governorate)
-    max_quota = policy["max_daily_quota"]
-    critical_threshold = policy["critical_threshold"]
+def _in_solar_window(hhmm: str) -> bool:
+    return SOLAR_START_H <= _hour(hhmm) < SOLAR_END_H
 
-    stress_factor = 1.0 + max(0.0, (critical_threshold - current_metric_value) / 100.0) + max(0.0, (ambient_temp_c - 28.0) / 100.0)
-    recommended_units = round(min(max_quota, requested_units * stress_factor), 2)
-    within_quota = recommended_units <= max_quota
 
+# ---------- RESSOURCES ----------
+
+@mcp.resource("solarsouk://feeder/{feeder_id}/capacity-policy")
+def get_feeder_policy(feeder_id: str) -> dict:
+    """Politique de capacité du feeder : limite de surcharge et fenêtre solaire."""
     return {
-        "governorate": governorate,
-        "priority_tier": policy["priority_tier"],
-        "recommended_units": recommended_units,
-        "max_daily_quota": max_quota,
-        "within_quota": within_quota,
-        "utilization_ratio": round(recommended_units / max(1.0, max_quota), 4),
+        "feeder_id": feeder_id,
+        "overload_limit_pct": FEEDER_LIMIT_PCT,
+        "solar_window": f"{SOLAR_START_H:02d}:00-{SOLAR_END_H:02d}:00",
     }
 
 
+@mcp.resource("solarsouk://tariff/{governorate}")
+def get_tariff(governorate: str) -> dict:
+    """Tarif de net-metering STEG (millimes/kWh) pour un gouvernorat."""
+    return {
+        "governorate": governorate,
+        "tariff_millimes_per_kwh": TARIFFS_MILLIMES.get(governorate, DEFAULT_TARIFF),
+    }
+
+
+# ---------- OUTILS ----------
+
+@mcp.tool()
+def compute_pump_schedule(node_code: str, requested_start: str, forecast_gen_kw: float) -> dict:
+    """Décale la pompe dans la fenêtre solaire si elle est demandée en dehors
+    et si une production solaire est prévue."""
+    if _in_solar_window(requested_start):
+        optimized, reason = requested_start, "Déjà dans la fenêtre solaire"
+    elif forecast_gen_kw <= 0:
+        optimized, reason = requested_start, "Aucune production solaire prévue : pas de décalage possible"
+    else:
+        optimized, reason = SOLAR_TARGET_START, "Décalage vers la fenêtre solaire pour éviter la pointe du soir"
+    return {
+        "node_code": node_code,
+        "original_start": requested_start,
+        "optimized_start": optimized,
+        "reason": reason,
+    }
+
+
+@mcp.tool()
+def check_feeder_headroom(
+    feeder_id: str,
+    extra_kw: float,
+    hour: str,
+    base_load_pct: float = 80.0,
+    capacity_kw: float = 100.0,
+    solar_kw: float = 50.0,
+) -> dict:
+    """Charge du feeder après ajout de la pompe. Dans la fenêtre solaire, le solaire
+    local couvre la pompe jusqu'à solar_kw ; le reste est tiré du réseau."""
+    if _in_solar_window(hour):
+        net_extra_kw = max(0.0, extra_kw - solar_kw)
+    else:
+        net_extra_kw = extra_kw
+    load_pct = round(base_load_pct + net_extra_kw / capacity_kw * 100.0, 1)
+    return {
+        "feeder_id": feeder_id,
+        "hour": hour,
+        "load_after_pct": load_pct,
+        "limit_pct": FEEDER_LIMIT_PCT,
+        "within_limit": load_pct <= FEEDER_LIMIT_PCT,
+    }
+
+
+@mcp.tool()
+def estimate_carbon_credits(kwh: float, governorate: str) -> float:
+    """Crédits carbone évités (kg de CO2), 0.45 kg par kWh solaire."""
+    return round(kwh * CARBON_KG_PER_KWH, 2)
+
+
+# ---------- PROMPT ----------
+
 @mcp.prompt()
 def sovereign_auditor_system_prompt(track_name: str, governorate: str) -> str:
-    '''Standardized system prompt template for the TuniSovereign LangGraph agent.'''
+    """Prompt système standard pour l'agent LangGraph."""
     return (
         f"You are the autonomous TuniSovereign-AI auditor for {track_name} in {governorate}, Tunisia. "
-        "Always verify telemetry anomalies via ML, check governorate quotas via MCP tools, and anchor "
+        "Always verify telemetry anomalies via ML, check feeder capacity via MCP tools, and anchor "
         "privacy-preserving ZK commitments before authorizing physical actuation or fund release."
     )
 
