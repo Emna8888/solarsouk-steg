@@ -7,14 +7,14 @@ actor "Prosumer\n(Darja text, via n8n or REST)" as U
 participant "REST view\ndarja-intent" as V
 participant "agent_bridge\ncall_agent" as B
 participant "LangGraph agent\nrun_agent" as A
-participant "Skills\n(3 classes)" as S
+participant "Skills\n(4 classes)" as S
 participant "Groq LLM\nllm.chat_json" as L
-participant "MCP tools\n(FastMCP)" as M
+participant "MCP tools (FastMCP)\nin-process calls" as M
 participant "ml_stub\nscore_reading (C3)" as ML
 participant "Ledger\nanchor_settlement (C6)" as C
 database "PostgreSQL" as DB
 
-U -> V : POST {text, node_code, microgrid,\noptional pump_kw, feeder_load_pct, forecast_gen_kw}
+U -> V : POST {text, node_code, microgrid,\noptional pump_kw, feeder_load_pct,\nforecast_gen_kw, panel_kwp, cloud_factor}
 V -> B : call_agent(payload)
 B -> A : run_agent(payload)
 A -> A : thread_id, params, attempts = 0\n(MemorySaver checkpoint after each node)
@@ -28,6 +28,10 @@ end
 S -> S : validate device and HH:MM\nfallback to rules if absent or invalid
 S --> A : parsed_intent (parser = llm or rules)
 
+== Node forecast (once, before decide) ==
+A -> S : IrradianceAndLoadForecasterSkill.execute(panel_kwp, hour = 11:00, cloud_factor)
+S --> A : forecast_gen_kw (bell curve)\nused only if the payload gives no forecast_gen_kw
+
 == Node decide (run again after each replan) ==
 A -> S : PumpPeakShavingOptimizerSkill.execute(intent, params)
 S -> M : compute_pump_schedule(node, requested_start, forecast_gen_kw)
@@ -40,7 +44,7 @@ S -> M : estimate_carbon_credits(kWh, microgrid)
 M --> S : carbon_credits_kg
 S --> A : mcp_decision
 
-== Node score (first pass only) ==
+== Node score (first pass only, skipped after a replan) ==
 A -> ML : score_reading(node_code, FEEDER_LOAD, load_before_pct)
 ML --> A : severity (anomaly_status)
 
@@ -48,14 +52,14 @@ ML --> A : severity (anomaly_status)
 alt within_limit (PASS)
   note over A : route "prove"
   A -> S : ZKGreenEnergyOriginProverSkill.execute(node_code, reading = load_after_pct, quota = 92)
-  S -> S : random salt kept off-chain\ncommitment = SHA-256(node | reading | quota | salt)
+  S -> S : random salt (never sent on-chain)\ncommitment = SHA-256(node | reading | quota | salt)
   S --> A : commitment_hash, tx_hash, block_number
   note over S, C : tx_hash and block_number are mock until\nanchor_settlement (C6) on TuniSovereignLedger.sol
   A -> A : node finalize\nrecommendation, confidence = max(0.5, 0.95 - 0.15 x attempts)
 else FAIL and attempts < 2
   note over A : route "replan"
   A -> A : node replan\npump_kw / 2, attempts + 1
-  A -> A : back to node decide (loop)
+  A -> A : back to node decide (loop),\nthen score is skipped and the gate runs again
 else FAIL and retries exhausted
   note over A : route "alert"
   A -> A : node alert_auditor\nREFUSED, confidence = 0.0\ncommitment_hash, tx_hash, block_number = null
