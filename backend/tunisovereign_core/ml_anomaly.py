@@ -1,4 +1,3 @@
-
 from collections import defaultdict, deque
 
 import numpy as np
@@ -14,12 +13,16 @@ METRIC_TYPES = [
     "IRRADIANCE",
 ]
 
+# Thresholds from docs/CONTRACTS.md (decision D4)
+FEEDER_LIMIT_PCT = 92.0
+VOLTAGE_MIN = 206.8   # 220 V - 6 %
+VOLTAGE_MAX = 233.2   # 220 V + 6 %
 
 
 class TunisianTelemetryAnomalyEngine:
     """
     SolarSouk-STEG anomaly detector:
-    Isolation Forest + rolling Z-score.
+    domain rules + rolling Z-score + Isolation Forest.
     """
 
     def __init__(
@@ -111,7 +114,7 @@ class TunisianTelemetryAnomalyEngine:
 
     def score_reading(self, reading):
         """
-        Score one incoming telemetry packet.
+        Score one incoming telemetry packet (used by the gRPC server).
 
         Isolation Forest requires a fitted model. Rolling Z-score
         works online using previous values of the same metric.
@@ -129,10 +132,13 @@ class TunisianTelemetryAnomalyEngine:
             node_code=node_code,
         )
 
-        # Domain rules detect known critical electrical events.
+        # Domain rules (D4): feeder > 92 %, voltage outside 220 V +/- 6 %.
         rule_anomaly = (
-            (metric == "FEEDER_LOAD_PCT" and value > 100)
-            or (metric == "VOLTAGE" and value < 200)
+            (metric == "FEEDER_LOAD_PCT" and value > FEEDER_LIMIT_PCT)
+            or (
+                metric == "VOLTAGE"
+                and not (VOLTAGE_MIN <= value <= VOLTAGE_MAX)
+            )
         )
 
         isolation_anomaly = False
@@ -264,8 +270,6 @@ def forecast_peak_load(hourly_loads, horizon=24):
     Baseline forecast using the latest 24 hourly load observations.
     Returns the forecast for the next hours and the predicted peak.
     """
-    import numpy as np
-
     if horizon < 1:
         raise ValueError("horizon must be at least 1.")
 
@@ -302,6 +306,114 @@ def forecast_peak_load(hourly_loads, horizon=24):
         "method": "seasonal_baseline",
     }
 
+
+"""
+Bel tounsi : chnowa taamel ?
+- Ta5ou les dernières 24 heures de charge.
+- Tista3mel profil el nhar elli fet comme estimation pour les prochaines 24 heures.
+- Ken fama 48 heures de données, ta5ou zeda el tendance bin nharin.
+"""
+
+
+# ---------------------------------------------------------------------------
+# Contract C3 (docs/CONTRACTS.md): module-level function used by the agent.
+#   score_reading(node_code, metric, value)
+#     -> {"score": float, "severity": "LOW"|"MEDIUM"|"CRITICAL",
+#         "forecast_24h": float}
+# ---------------------------------------------------------------------------
+
+# Typical normal values, used to fill the metrics we have not received yet.
+NORMAL_DEFAULTS = {
+    "GEN_KW": 6.0,
+    "BATT_SOC": 60.0,
+    "PUMP_KW": 5.0,
+    "VOLTAGE": 230.0,
+    "FEEDER_LOAD_PCT": 60.0,
+    "IRRADIANCE": 500.0,
+}
+
+_engine = None
+_latest = defaultdict(dict)  # node_code -> last known value per metric
+_feeder_history = defaultdict(lambda: deque(maxlen=48))
+
+
+def _get_engine():
+    """Create the shared engine once and train its Isolation Forest."""
+    global _engine
+    if _engine is None:
+        _engine = TunisianTelemetryAnomalyEngine()
+        _engine.fit_and_evaluate_synthetic_benchmark()
+    return _engine
+
+
+def score_reading(node_code: str, metric: str, value: float) -> dict:
+    """Contract C3 entry point for the agent (Eya)."""
+    engine = _get_engine()
+    value = float(value)
+
+    if metric not in METRIC_TYPES:
+        raise ValueError(f"Unsupported metric: {metric}")
+
+    _latest[node_code][metric] = value
+    reading = {
+        **NORMAL_DEFAULTS,
+        **_latest[node_code],
+        "node_code": node_code,
+        "metric_type": metric,
+        "value": value,
+    }
+    result = engine.score_reading(reading)
+
+    # Normalise the Z-score to 0..1 (None means an infinite Z-score).
+    z = result["z_score"]
+    if result["rolling_z_anomaly"] and z is None:
+        z_norm = 1.0
+    else:
+        z_norm = min(1.0, (z or 0.0) / (2 * engine.z_threshold))
+
+    # Isolation Forest: higher = more abnormal.
+    iso = 0.0
+    if result["isolation_forest_anomaly"]:
+        iso = float(
+            -engine.model.score_samples(
+                [engine._make_features(reading)]
+            )[0]
+        )
+
+    score = 1.0 if result["rule_anomaly"] else max(z_norm, iso)
+
+    if result["rule_anomaly"] or (
+        result["rolling_z_anomaly"] and result["isolation_forest_anomaly"]
+    ):
+        severity = "CRITICAL"
+    elif result["is_anomaly"]:
+        severity = "MEDIUM"
+    else:
+        severity = "LOW"
+
+    # 24 h forecast of the feeder load (needs 24 hourly values).
+    if metric == "FEEDER_LOAD_PCT":
+        _feeder_history[node_code].append(value)
+    history = _feeder_history[node_code]
+    forecast = 0.0
+    if len(history) >= 24:
+        forecast = forecast_peak_load(list(history))[
+            "predicted_peak_load_pct"
+        ]
+
+    return {
+        "score": round(min(1.0, score), 4),
+        "severity": severity,
+        "forecast_24h": float(forecast),
+    }
+
+
+if __name__ == "__main__":
+    engine = TunisianTelemetryAnomalyEngine()
+    metrics = engine.fit_and_evaluate_synthetic_benchmark()
+    print("Solar anomaly evaluation metrics:", metrics)
+
+
 """
 Bel tounsi : chnowa taamel ?
 - Ta5ou les dernières 24 heures de charge.
@@ -310,7 +422,4 @@ Bel tounsi : chnowa taamel ?
 -
 """
 
-if __name__ == "__main__":
-    engine = TunisianTelemetryAnomalyEngine()
-    metrics = engine.fit_and_evaluate_synthetic_benchmark()
-    print("Solar anomaly evaluation metrics:", metrics)
+
