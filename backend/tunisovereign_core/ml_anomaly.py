@@ -1,9 +1,9 @@
 
-import numpy as np
 from collections import defaultdict, deque
+
+import numpy as np
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import precision_score, recall_score, f1_score
-
 
 METRIC_TYPES = [
     "GEN_KW",
@@ -13,6 +13,7 @@ METRIC_TYPES = [
     "FEEDER_LOAD_PCT",
     "IRRADIANCE",
 ]
+
 
 
 class TunisianTelemetryAnomalyEngine:
@@ -257,6 +258,57 @@ class TunisianTelemetryAnomalyEngine:
             ),
         }
 
+
+def forecast_peak_load(hourly_loads, horizon=24):
+    """
+    Baseline forecast using the latest 24 hourly load observations.
+    Returns the forecast for the next hours and the predicted peak.
+    """
+    import numpy as np
+
+    if horizon < 1:
+        raise ValueError("horizon must be at least 1.")
+
+    loads = np.asarray(hourly_loads, dtype=float)
+
+    if len(loads) < 24:
+        raise ValueError(
+            "At least 24 hourly load observations are required."
+        )
+
+    if not np.all(np.isfinite(loads)):
+        raise ValueError("Load observations must be finite numbers.")
+
+    # Repeat the latest daily profile as a seasonal baseline.
+    last_day = loads[-24:]
+    forecast = np.resize(last_day, horizon).astype(float)
+
+    # If 48 hours are available, adjust the forecast using the
+    # average difference between the latest day and the previous day.
+    if len(loads) >= 48:
+        previous_day = loads[-48:-24]
+        daily_trend = float(np.mean(last_day - previous_day))
+        hourly_adjustment = daily_trend / 24.0
+
+        forecast += hourly_adjustment * np.arange(1, horizon + 1)
+
+    forecast = np.maximum(forecast, 0.0)
+
+    return {
+        "horizon_hours": horizon,
+        "forecast_loads": np.round(forecast, 2).tolist(),
+        "predicted_peak_load_pct": round(float(np.max(forecast)), 2),
+        "peak_hour_ahead": int(np.argmax(forecast) + 1),
+        "method": "seasonal_baseline",
+    }
+
+"""
+Bel tounsi : chnowa taamel ?
+- Ta5ou les dernières 24 heures de charge.
+- Tista3mel profil el nhar elli fet comme estimation pour les prochaines 24 heures.
+- Ken fama 48 heures de données, ta5ou zeda el tendance bin nharin.
+-
+"""
 
 if __name__ == "__main__":
     engine = TunisianTelemetryAnomalyEngine()
