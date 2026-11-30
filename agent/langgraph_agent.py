@@ -6,10 +6,11 @@ from langgraph.checkpoint.memory import MemorySaver
 from agent.ml_stub import score_reading
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
+    IrradianceAndLoadForecasterSkill,
     PumpPeakShavingOptimizerSkill,
     ZKGreenEnergyOriginProverSkill,
 )
-from mcp_server.tunisovereign_mcp import FEEDER_LIMIT_PCT
+from mcp_server.tunisovereign_mcp import FEEDER_LIMIT_PCT, SOLAR_TARGET_START
 
 MAX_RETRIES = 2  # nombre maximum de re-plans avant l'alerte à l'auditeur
 
@@ -39,6 +40,22 @@ def node_parse_intent(state: AgentState) -> dict:
         "parsed_intent": intent,
         "trace": state["trace"] + [{"node": "intake", "output": f"Skill: {skill.skill_name}"}],
     }
+
+
+def node_forecast(state: AgentState) -> dict:
+    """Prévision de production solaire. N'écrase pas une valeur donnée dans le payload."""
+    payload = state["payload"]
+    skill = IrradianceAndLoadForecasterSkill()
+    f = skill.execute(
+        panel_kwp=float(payload.get("panel_kwp", 60.0)),
+        hour=SOLAR_TARGET_START,
+        cloud_factor=float(payload.get("cloud_factor", 1.0)),
+    )
+    p = dict(state["params"])
+    if "forecast_gen_kw" not in payload:
+        p["forecast_gen_kw"] = f["forecast_gen_kw"]
+    out = f"forecast {f['forecast_gen_kw']} kW at {SOLAR_TARGET_START} (peak {f['peak_gen_kw']} kW)"
+    return {"params": p, "trace": state["trace"] + [{"node": "forecast", "output": out}]}
 
 
 def node_mcp_decision(state: AgentState) -> dict:
@@ -152,6 +169,7 @@ def node_finalize(state: AgentState) -> dict:
 
 workflow = StateGraph(AgentState)
 workflow.add_node("parse", node_parse_intent)
+workflow.add_node("forecast", node_forecast)
 workflow.add_node("decide", node_mcp_decision)
 workflow.add_node("score", node_score)
 workflow.add_node("gate", node_policy_gate)
@@ -161,7 +179,8 @@ workflow.add_node("prove", node_zk_proof)
 workflow.add_node("finalize", node_finalize)
 
 workflow.set_entry_point("parse")
-workflow.add_edge("parse", "decide")
+workflow.add_edge("parse", "forecast")
+workflow.add_edge("forecast", "decide")
 workflow.add_edge("decide", "score")
 workflow.add_edge("score", "gate")
 workflow.add_conditional_edges(

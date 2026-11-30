@@ -1,5 +1,6 @@
 """Skills modulaires SolarSouk (Track 7)."""
 import hashlib
+import math
 import re
 import secrets
 
@@ -134,3 +135,23 @@ class ZKGreenEnergyOriginProverSkill:
         commitment = _local_commitment(node_code, reading, quota, salt)
         tx_hash = "0x" + secrets.token_hex(32)  # mock jusqu'à anchor_settlement (C6)
         return {"commitment_hash": commitment, "tx_hash": tx_hash, "block_number": 12, "salt": salt}
+
+class IrradianceAndLoadForecasterSkill:
+    """Skill 4 : prévision de production solaire (courbe en cloche simple, déterministe)."""
+
+    PERFORMANCE_RATIO = 0.8
+    SUNRISE_H, SUNSET_H = 6.0, 18.0
+
+    def __init__(self):
+        self.skill_name = "IrradianceAndLoadForecasterSkill"
+
+    def execute(self, panel_kwp: float = 60.0, hour: str = "11:00", cloud_factor: float = 1.0) -> dict:
+        hh, mm = hour.split(":")
+        h = int(hh) + int(mm) / 60
+        cloud = min(1.0, max(0.0, cloud_factor))
+        peak = panel_kwp * self.PERFORMANCE_RATIO * cloud
+        if self.SUNRISE_H <= h <= self.SUNSET_H:
+            gen = peak * math.sin(math.pi * (h - self.SUNRISE_H) / (self.SUNSET_H - self.SUNRISE_H))
+        else:
+            gen = 0.0
+        return {"hour": hour, "forecast_gen_kw": round(gen, 1), "peak_gen_kw": round(peak, 1)}

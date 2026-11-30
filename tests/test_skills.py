@@ -1,7 +1,9 @@
 import agent.skills.tunisovereign_skills as skills_module
 from agent.langgraph_agent import run_agent
+
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
+    IrradianceAndLoadForecasterSkill,
     PumpPeakShavingOptimizerSkill,
     ZKGreenEnergyOriginProverSkill,
     _local_commitment,
@@ -131,3 +133,29 @@ def test_parser_rejects_invalid_llm_answer(monkeypatch):
     r = DarjaIntentParserSkill().execute("pompa 18:00", NODE)
     assert r["parser"] == "rules"
     assert r["requested_start"] == "18:00"
+
+# ---------- Skill 4 : IrradianceAndLoadForecasterSkill ----------
+
+def test_forecaster_zero_at_night():
+    r = IrradianceAndLoadForecasterSkill().execute(panel_kwp=60, hour="22:00")
+    assert r["forecast_gen_kw"] == 0.0
+
+
+def test_forecaster_peak_at_noon():
+    r = IrradianceAndLoadForecasterSkill().execute(panel_kwp=60, hour="12:00")
+    assert r["forecast_gen_kw"] == 48.0
+
+
+def test_forecaster_cloud_factor_reduces_output():
+    s = IrradianceAndLoadForecasterSkill()
+    clear = s.execute(panel_kwp=60, hour="11:00", cloud_factor=1.0)["forecast_gen_kw"]
+    cloudy = s.execute(panel_kwp=60, hour="11:00", cloud_factor=0.5)["forecast_gen_kw"]
+    assert cloudy < clear
+    assert abs(cloudy * 2 - clear) < 0.2
+
+
+def test_agent_runs_forecast_node_and_respects_payload_value():
+    r = run_agent({**BASE, "pump_kw": 40, "forecast_gen_kw": 10})
+    nodes = [t["node"] for t in r["trace"]]
+    assert "forecast" in nodes
+    assert "replan" in nodes  # 40 kW avec seulement 10 kW de solaire : refus puis re-plan
