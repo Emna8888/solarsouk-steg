@@ -18,6 +18,16 @@ FEEDER_LIMIT_PCT = 92.0
 VOLTAGE_MIN = 206.8   # 220 V - 6 %
 VOLTAGE_MAX = 233.2   # 220 V + 6 %
 
+# Generation drop rule (D4): generation > 30 % below what the sun allows.
+PANEL_KWP = 12.0              # reference panel size used by the simulator
+GEN_DROP_RATIO = 0.70         # alarm if GEN_KW < 70 % of the expected value
+GEN_DROP_MIN_IRRADIANCE = 300.0
+
+# The rolling Z-score only suits metrics without a strong daily cycle.
+# On GEN_KW / IRRADIANCE it fires every sunrise (false alarms).
+Z_SCORE_METRICS = ("VOLTAGE",)
+Z_MIN_HISTORY = 8   # a Z-score on fewer values is too unstable
+
 
 class TunisianTelemetryAnomalyEngine:
     """
@@ -31,7 +41,9 @@ class TunisianTelemetryAnomalyEngine:
         random_state: int = 42,
         window_size: int = 12,
         z_threshold: float = 3.0,
+        z_metrics=Z_SCORE_METRICS,
     ):
+        self.z_metrics = tuple(z_metrics)
         self.model = IsolationForest(
             n_estimators=150,
             contamination=contamination,
@@ -81,7 +93,10 @@ class TunisianTelemetryAnomalyEngine:
         score = 0.0
         is_anomaly = False
 
-        if len(previous) >= 3:
+        if metric_type not in self.z_metrics:
+            return {"is_anomaly": False, "z_score": 0.0}
+
+        if len(previous) >= Z_MIN_HISTORY:
             values = np.asarray(previous, dtype=float)
             mean = float(np.mean(values))
             std = float(np.std(values))
@@ -132,7 +147,8 @@ class TunisianTelemetryAnomalyEngine:
             node_code=node_code,
         )
 
-        # Domain rules (D4): feeder > 92 %, voltage outside 220 V +/- 6 %.
+        # Domain rules (D4): feeder > 92 %, voltage outside 220 V +/- 6 %,
+        # generation more than 30 % below what the irradiance allows.
         rule_anomaly = (
             (metric == "FEEDER_LOAD_PCT" and value > FEEDER_LIMIT_PCT)
             or (
@@ -140,6 +156,16 @@ class TunisianTelemetryAnomalyEngine:
                 and not (VOLTAGE_MIN <= value <= VOLTAGE_MAX)
             )
         )
+        if (
+            metric == "GEN_KW"
+            and reading.get("_irradiance_known", True)
+            and "IRRADIANCE" in reading
+        ):
+            irradiance = float(reading["IRRADIANCE"])
+            if irradiance >= GEN_DROP_MIN_IRRADIANCE:
+                expected = PANEL_KWP * irradiance / 1000.0
+                if value < GEN_DROP_RATIO * expected:
+                    rule_anomaly = True
 
         isolation_anomaly = False
         if self.is_fitted:
@@ -361,6 +387,7 @@ def score_reading(node_code: str, metric: str, value: float) -> dict:
         "node_code": node_code,
         "metric_type": metric,
         "value": value,
+        "_irradiance_known": "IRRADIANCE" in _latest[node_code],
     }
     result = engine.score_reading(reading)
 
@@ -412,6 +439,7 @@ if __name__ == "__main__":
     engine = TunisianTelemetryAnomalyEngine()
     metrics = engine.fit_and_evaluate_synthetic_benchmark()
     print("Solar anomaly evaluation metrics:", metrics)
+
 
 
 """
