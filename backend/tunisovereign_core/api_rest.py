@@ -148,6 +148,17 @@ class DarjaIntentView(APIView):
         payload = dict(s.validated_data)
         if "microgrid" not in payload and request.user.microgrid_id:
             payload["microgrid"] = request.user.microgrid.name
+        grid = None
+        if payload.get("node_code"):
+            node = EnergyNode.objects.select_related("microgrid").filter(node_code=payload["node_code"]).first()
+            grid = node.microgrid if node else None
+        if grid is None and payload.get("microgrid"):
+            grid = MicroGrid.objects.filter(name__iexact=payload["microgrid"]).first()
+        if grid is None and request.user.microgrid_id:
+            grid = request.user.microgrid
+        if grid is not None:
+            payload.update(microgrid=grid.name, daily_export_limit_kwh=grid.daily_export_limit_kwh,
+                           feeder_capacity_kw=grid.feeder_capacity_kw)
         result = call_agent(payload)
         with transaction.atomic():
             execution = AgentLoopExecution.objects.create(
@@ -161,8 +172,10 @@ class DarjaIntentView(APIView):
                     agent_execution=execution, zk_commitment_hash=result["commitment_hash"],
                     public_inputs_json=result.get("mcp_decision") or {}, tx_hash=result["tx_hash"],
                     block_number=result.get("block_number") or 0,
+                    salt_hex=result.get("salt") or "", private_witness_json=result.get("private_witness") or {},
                     network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
-        return Response({"execution_id": execution.id, **result})
+        public = {k: v for k, v in result.items() if k not in ("salt", "private_witness")}
+        return Response({"execution_id": execution.id, **public})
 
 
 class ExternalIrradianceView(APIView):

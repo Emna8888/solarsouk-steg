@@ -146,7 +146,7 @@ class AgentLoopExecutionSerializer(serializers.ModelSerializer):
 class OnChainZKReceiptSerializer(serializers.ModelSerializer):
     class Meta:
         model = OnChainZKReceipt
-        fields = "__all__"
+        exclude = ["salt_hex", "private_witness_json"]
 
     def validate_zk_commitment_hash(self, v):
         if not HASH_RE.match(v):
