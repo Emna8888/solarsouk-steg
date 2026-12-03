@@ -1,0 +1,29 @@
+[
+  {
+    "node_code": "TOZ-FARM-01",
+    "governorate": "Tozeur",
+    "hour": 11,
+    "iso_timestamp": "2026-12-01T11:00:00+01:00",
+    "metric_type": "VOLTAGE",
+    "value": 175.0,
+    "anomaly_type": "VOLTAGE_SAG"
+  },
+  {
+    "node_code": "SFX-SME-01",
+    "governorate": "Sfax",
+    "hour": 13,
+    "iso_timestamp": "2026-12-01T13:00:00+01:00",
+    "metric_type": "GEN_KW",
+    "value": 0.0,
+    "anomaly_type": "INVERTER_GENERATION_FAILURE"
+  },
+  {
+    "node_code": "KEB-PUMP-01",
+    "governorate": "Kebili",
+    "hour": 19,
+    "iso_timestamp": "2026-12-01T19:00:00+01:00",
+    "metric_type": "FEEDER_LOAD_PCT",
+    "value": 104.0,
+    "anomaly_type": "EVENING_FEEDER_OVERLOAD"
+  }
+]
