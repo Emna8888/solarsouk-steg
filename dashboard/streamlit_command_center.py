@@ -1,17 +1,17 @@
-import os
+﻿import os
 import sys
 import streamlit as st
 import pandas as pd
 import numpy as np
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agent.langgraph_agent import run_sovereign_agent_loop
+from agent.langgraph_agent import run_agent
 from backend.tunisovereign_core.ml_anomaly import TunisianTelemetryAnomalyEngine
 
 st.set_page_config(page_title="TuniSovereign-AI Command Center (ISG Tunis DS2)", layout="wide")
 
 st.title("TuniSovereign-AI: Multi-Protocol Django 6, LangGraph, MCP & ZK Blockchain Cockpit")
-st.caption("Higher Institute of Management of Tunis (ISG Tunis) — 3-BI & 3-BIS Capstone (Chaouki Bayoudhi)")
+st.caption("Higher Institute of Management of Tunis (ISG Tunis) â€” 3-BI & 3-BIS Capstone (Chaouki Bayoudhi)")
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Active Tunisian Governorates", "8 Hubs", "Kasserine, Sidi Bouzid, Gafsa...")
@@ -34,7 +34,7 @@ with st.form("darja_agent_form"):
     submitted = st.form_submit_button("Run Stateful LangGraph Loop + FastMCP + ZK Settlement")
 
 if submitted:
-    res = run_sovereign_agent_loop({
+    res = run_agent({
         "thread_id": "ds2-live-thread-001",
         "node_code": node_code,
         "darja_input": darja_text,
@@ -58,3 +58,4 @@ st.subheader("2. IsolationForest Anomaly Detection Benchmark (Precision / Recall
 engine = TunisianTelemetryAnomalyEngine()
 metrics = engine.fit_and_evaluate_synthetic_benchmark()
 st.dataframe(pd.DataFrame([metrics]), use_container_width=True)
+
