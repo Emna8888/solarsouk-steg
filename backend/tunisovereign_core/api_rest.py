@@ -152,6 +152,8 @@ class DarjaIntentView(APIView):
         if payload.get("node_code"):
             node = EnergyNode.objects.select_related("microgrid").filter(node_code=payload["node_code"]).first()
             grid = node.microgrid if node else None
+            if node and node.pump_kw and "pump_kw" not in payload:
+                payload["pump_kw"] = node.pump_kw  # installed pump power of the node
         if grid is None and payload.get("microgrid"):
             grid = MicroGrid.objects.filter(name__iexact=payload["microgrid"]).first()
         if grid is None and request.user.microgrid_id:
