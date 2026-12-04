@@ -76,23 +76,35 @@ def test_zk_no_commitment_when_over_limit():
 
 
 def test_zk_hash_format():
-    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, reading=80.0, quota=92.0)
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
     assert r["commitment_hash"].startswith("0x") and len(r["commitment_hash"]) == 66
     assert len(r["tx_hash"]) == 66
 
 
 def test_zk_commitment_is_verifiable_and_binding():
-    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, reading=80.0, quota=92.0)
-    assert _local_commitment(NODE, 80.0, 92.0, r["salt"]) == r["commitment_hash"]
-    assert _local_commitment(NODE, 99.0, 92.0, r["salt"]) != r["commitment_hash"]
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    salt = bytes.fromhex(r["salt"])
+    assert _local_commitment(r["private_witness"], salt) == r["commitment_hash"]
+    tampered = {**r["private_witness"], "exact_kwh": 61}
+    assert _local_commitment(tampered, salt) != r["commitment_hash"]
 
 
 def test_zk_salt_makes_commitments_unique():
     s = ZKGreenEnergyOriginProverSkill()
-    a = s.execute(NODE, True, reading=80.0, quota=92.0)
-    b = s.execute(NODE, True, reading=80.0, quota=92.0)
+    a = s.execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    b = s.execute(NODE, True, exact_kwh=60, limit_kwh=500)
     assert a["commitment_hash"] != b["commitment_hash"]
 
+
+def test_zk_returns_salt_and_private_witness():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    assert r["private_witness"] == {"node_id": NODE, "exact_kwh": 60, "limit": 500}
+    assert len(r["salt"]) == 32
+
+
+def test_zk_refuses_when_energy_exceeds_daily_limit():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=600, limit_kwh=500)
+    assert r["commitment_hash"] is None and r["tx_hash"] is None
 
 # ---------- Agent complet (boucle du Policy Gate) ----------
 
@@ -159,3 +171,12 @@ def test_agent_runs_forecast_node_and_respects_payload_value():
     nodes = [t["node"] for t in r["trace"]]
     assert "forecast" in nodes
     assert "replan" in nodes  # 40 kW avec seulement 10 kW de solaire : refus puis re-plan
+
+def test_agent_returns_witness_and_keeps_public_decision_clean():
+    import json
+    r = run_agent({**BASE})
+    assert len(r["salt"]) == 32
+    assert r["private_witness"]["node_id"] == NODE
+    assert r["private_witness"]["exact_kwh"] == 60   # 15 kW x 4 h
+    assert NODE not in json.dumps(r["mcp_decision"])
+    assert "exact_kwh" not in r["mcp_decision"]
