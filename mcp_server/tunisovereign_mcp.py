@@ -5,6 +5,7 @@ mcp = FastMCP("SolarSouk-MCP")
 
 # Constantes de la politique (une seule source de vérité)
 FEEDER_LIMIT_PCT = 92.0
+FEEDER_CAPACITY_KW = 100.0  # provisoire : vient de MicroGrid.feeder_capacity_kw
 SOLAR_START_H, SOLAR_END_H = 10, 15          # fenêtre solaire 10h-15h
 SOLAR_TARGET_START = "11:00"
 CARBON_KG_PER_KWH = 0.45
@@ -28,6 +29,7 @@ def get_feeder_policy(feeder_id: str) -> dict:
     return {
         "feeder_id": feeder_id,
         "overload_limit_pct": FEEDER_LIMIT_PCT,
+        "capacity_kw": FEEDER_CAPACITY_KW,
         "solar_window": f"{SOLAR_START_H:02d}:00-{SOLAR_END_H:02d}:00",
     }
 
@@ -67,7 +69,7 @@ def check_feeder_headroom(
     extra_kw: float,
     hour: str,
     base_load_pct: float = 80.0,
-    capacity_kw: float = 100.0,
+    capacity_kw: float = FEEDER_CAPACITY_KW,
     solar_kw: float = 50.0,
 ) -> dict:
     """Charge du feeder après ajout de la pompe. Dans la fenêtre solaire, le solaire

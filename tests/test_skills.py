@@ -8,6 +8,7 @@ from agent.skills.tunisovereign_skills import (
     ZKGreenEnergyOriginProverSkill,
     _local_commitment,
 )
+from mcp_server.tunisovereign_mcp import get_feeder_policy
 
 NODE = "KEB-PUMP-01"
 INTENT_18H = {"requested_start": "18:00", "node_code": NODE, "microgrid": "Kebili"}
@@ -180,3 +181,22 @@ def test_agent_returns_witness_and_keeps_public_decision_clean():
     assert r["private_witness"]["exact_kwh"] == 60   # 15 kW x 4 h
     assert NODE not in json.dumps(r["mcp_decision"])
     assert "exact_kwh" not in r["mcp_decision"]
+
+def test_policy_resource_exposes_capacity_and_limit():
+    p = get_feeder_policy("FEEDER-KEB-01")
+    assert p["capacity_kw"] == 100.0
+    assert p["overload_limit_pct"] == 92.0
+
+
+def test_agent_scores_feeder_load_pct(monkeypatch):
+    import agent.langgraph_agent as ag
+
+    seen = {}
+
+    def fake_score(node_code, metric, value):
+        seen["metric"] = metric
+        return {"score": 1.0, "severity": "CRITICAL", "forecast_24h": value}
+
+    monkeypatch.setattr(ag, "score_reading", fake_score)
+    ag.run_agent({**BASE})
+    assert seen["metric"] == "FEEDER_LOAD_PCT"
