@@ -8,9 +8,8 @@ import streamlit as st
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(ROOT_DIR)
 
-from agent.langgraph_agent import run_sovereign_agent_loop
+from agent.langgraph_agent import run_agent
 from backend.tunisovereign_core.ml_anomaly import TunisianTelemetryAnomalyEngine
-
 
 st.set_page_config(
     page_title="SolarSouk-STEG Command Center",
@@ -22,7 +21,6 @@ st.caption(
     "Agrivoltaic energy monitoring, anomaly detection and blockchain settlement"
 )
 
-# Main project indicators
 col1, col2, col3, col4 = st.columns(4)
 
 col1.metric("Target governorates", "4", "Tozeur, Kebili, Tataouine, Sfax")
@@ -42,10 +40,7 @@ with st.form("solar_agent_form"):
         "Production solaire habtet, nhebou naamlou verification lel allocation",
     )
 
-    node_code = col2.text_input(
-        "Solar node identifier",
-        "TOZ-FARM-01",
-    )
+    node_code = col2.text_input("Solar node identifier", "TOZ-FARM-01")
 
     governorate = st.selectbox(
         "Governorate",
@@ -54,51 +49,55 @@ with st.form("solar_agent_form"):
 
     col1, col2, col3 = st.columns(3)
 
-    moisture = col1.slider(
-        "Soil moisture (%)",
-        15.0, 80.0, 28.4,
-    )
+    moisture = col1.slider("Soil moisture (%)", 15.0, 80.0, 28.4)
+    temp_c = col2.slider("Ambient temperature (°C)", 2.0, 45.0, 37.2)
+    flow = col3.slider("Irrigation flow (L/min)", 20.0, 240.0, 182.0)
 
-    temp_c = col2.slider(
-        "Ambient temperature (°C)",
-        2.0, 45.0, 37.2,
-    )
-
-    flow = col3.slider(
-        "Irrigation flow (L/min)",
-        20.0, 240.0, 182.0,
-    )
+    feeder_load = st.slider("Feeder load (%)", 0.0, 120.0, 80.0)
+    pump_kw = st.slider("Pump power (kW)", 0.0, 100.0, 15.0)
 
     submitted = st.form_submit_button("Run agent workflow")
 
 if submitted:
-    result = run_sovereign_agent_loop({
-        "thread_id": "solarsouk-dashboard-demo",
+    payload = {
+        "text": darja_text,
         "node_code": node_code,
-        "darja_input": darja_text,
+        "microgrid": governorate,
         "moisture_pct": moisture,
         "temp_c": temp_c,
         "flow_l_min": flow,
-        "parsed_intent": {},
-        "anomaly_report": {},
-        "mcp_allocation": {},
-        "zk_receipt": {},
-        "skills_trace": [],
-        "final_explanation": "",
-    })
+        "feeder_load_pct": feeder_load,
+        "pump_kw": pump_kw,
+    }
 
-    st.success(result.get("final_explanation", "Agent workflow completed."))
+    try:
+        result = run_agent(payload)
 
-    col1, col2, col3 = st.columns(3)
+        st.success(result.get("final_recommendation", "Agent completed."))
 
-    col1.write("Parsed intent")
-    col1.json(result.get("parsed_intent", {}))
+        col1, col2, col3 = st.columns(3)
 
-    col2.write("Energy allocation")
-    col2.json(result.get("mcp_allocation", {}))
+        col1.write("Parsed intent")
+        col1.json(result.get("parsed_intent", {}))
 
-    col3.write("Settlement receipt")
-    col3.json(result.get("zk_receipt", {}))
+        col2.write("MCP decision")
+        col2.json(result.get("mcp_decision", {}))
+
+        col3.write("Blockchain receipt")
+        col3.json({
+            "commitment_hash": result.get("commitment_hash"),
+            "tx_hash": result.get("tx_hash"),
+            "block_number": result.get("block_number"),
+        })
+
+        st.metric("Anomaly status", result.get("anomaly_status", "Unknown"))
+        st.metric("Agent confidence", result.get("confidence", 0.0))
+
+        st.subheader("Agent execution trace")
+        st.json(result.get("trace", []))
+
+    except Exception as exc:
+        st.error(f"Agent workflow failed: {exc}")
 
 st.divider()
 
@@ -112,9 +111,6 @@ st.caption(
 engine = TunisianTelemetryAnomalyEngine()
 metrics = engine.fit_and_evaluate_synthetic_benchmark()
 
-st.dataframe(
-    pd.DataFrame([metrics]),
-    use_container_width=True,
-)
+st.dataframe(pd.DataFrame([metrics]), width="stretch")
 
 st.caption("SolarSouk-STEG | ISG Tunis | TuniSovereign-AI")
