@@ -1,12 +1,13 @@
 import agent.skills.tunisovereign_skills as skills_module
 from agent.langgraph_agent import run_agent
+from agent import ledger
 
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
     IrradianceAndLoadForecasterSkill,
     PumpPeakShavingOptimizerSkill,
     ZKGreenEnergyOriginProverSkill,
-    _local_commitment,
+    
 )
 from mcp_server.tunisovereign_mcp import get_feeder_policy
 
@@ -84,11 +85,9 @@ def test_zk_hash_format():
 
 def test_zk_commitment_is_verifiable_and_binding():
     r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
-    salt = bytes.fromhex(r["salt"])
-    assert _local_commitment(r["private_witness"], salt) == r["commitment_hash"]
+    assert ledger.commit(r["private_witness"], r["salt"]) == r["commitment_hash"]
     tampered = {**r["private_witness"], "exact_kwh": 61}
-    assert _local_commitment(tampered, salt) != r["commitment_hash"]
-
+    assert ledger.commit(tampered, r["salt"]) != r["commitment_hash"]
 
 def test_zk_salt_makes_commitments_unique():
     s = ZKGreenEnergyOriginProverSkill()
@@ -99,7 +98,7 @@ def test_zk_salt_makes_commitments_unique():
 
 def test_zk_returns_salt_and_private_witness():
     r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
-    assert r["private_witness"] == {"node_id": NODE, "exact_kwh": 60, "limit": 500}
+    assert r["private_witness"] == {"node_id": NODE, "exact_kwh": 60, "limit_kwh": 500}
     assert len(r["salt"]) == 32
 
 
@@ -241,3 +240,40 @@ def test_scoring_falls_back_to_stub_when_real_function_is_unavailable(monkeypatc
     r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
     assert source == "stub"
     assert r["severity"] == "CRITICAL"
+
+def test_zk_uses_mock_ledger_by_default():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    assert r["ledger"] == "mock"
+
+
+def test_ledger_chain_mode_calls_anchor_settlement_and_adds_0x(monkeypatch):
+    import sys
+    import types
+
+    calls = {}
+
+    def fake_anchor(commitment_hash, governorate, thread_id, allocated, max_quota):
+        calls["args"] = (commitment_hash, governorate, thread_id, allocated, max_quota)
+        return {"tx_hash": "ab" * 32, "block_number": 7}
+
+    fake = types.ModuleType("contracts.web3_zk_client")
+    fake.anchor_settlement = fake_anchor
+    monkeypatch.setitem(sys.modules, "contracts", types.ModuleType("contracts"))
+    monkeypatch.setitem(sys.modules, "contracts.web3_zk_client", fake)
+    monkeypatch.setenv("LEDGER_BACKEND", "chain")
+
+    r = ledger.anchor("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
+    assert r == {"tx_hash": "0x" + "ab" * 32, "block_number": 7, "mode": "chain"}
+    assert calls["args"] == ("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
+
+
+def test_agent_survives_ledger_failure(monkeypatch):
+    import agent.ledger as ledger_module
+
+    def broken(*args, **kwargs):
+        raise ConnectionError("Anvil is down")
+
+    monkeypatch.setattr(ledger_module, "anchor", broken)
+    r = run_agent({**BASE})
+    assert r["tx_hash"] is None
+    assert any("ledger error" in t["output"] for t in r["trace"])

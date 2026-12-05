@@ -2,6 +2,7 @@ import uuid
 from typing import TypedDict, List
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
+import logging
 
 from agent import scoring
 from agent.skills.tunisovereign_skills import (
@@ -11,6 +12,7 @@ from agent.skills.tunisovereign_skills import (
     ZKGreenEnergyOriginProverSkill,
 )
 from mcp_server.tunisovereign_mcp import FEEDER_LIMIT_PCT, SOLAR_TARGET_START
+log = logging.getLogger(__name__)
 
 MAX_RETRIES = 2  # nombre maximum de re-plans avant l'alerte à l'auditeur
 DEFAULT_PUMP_HOURS = 4.0                 # durée de marche de la pompe (h) pour passer de kW à kWh
@@ -143,12 +145,26 @@ def node_zk_proof(state: AgentState) -> dict:
     p = state["params"]
     within = state["mcp_decision"].get("within_limit", False)
     skill = ZKGreenEnergyOriginProverSkill()
-    receipt = skill.execute(
-        state["parsed_intent"]["node_code"],
-        within,
-        exact_kwh=int(round(p["pump_kw"] * p["pump_hours"])),
-        limit_kwh=int(round(p["daily_limit_kwh"])),
-    )
+    try:
+        receipt = skill.execute(
+            state["parsed_intent"]["node_code"],
+            within,
+            exact_kwh=int(round(p["pump_kw"] * p["pump_hours"])),
+            limit_kwh=int(round(p["daily_limit_kwh"])),
+            governorate=state["parsed_intent"].get("microgrid") or "unknown",
+            thread_id=state["thread_id"],
+        )
+    except Exception as exc:  # registre indisponible : rien n'est ancré, l'agent ne plante pas
+        log.warning("Règlement impossible : %s", exc)
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "salt": "",
+            "private_witness": {},
+            "trace": state["trace"]
+            + [{"node": "zk_prover", "output": f"ledger error ({type(exc).__name__}): nothing anchored"}],
+        }
     # Pas de kWh exacts ni de code de noeud dans la trace : elle est enregistrée.
     return {
         "commitment_hash": receipt["commitment_hash"] or "",
@@ -156,7 +172,8 @@ def node_zk_proof(state: AgentState) -> dict:
         "block_number": receipt["block_number"] or 0,
         "salt": receipt.get("salt", ""),
         "private_witness": receipt.get("private_witness", {}),
-        "trace": state["trace"] + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name}"}],
+        "trace": state["trace"]
+        + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name} ({receipt.get('ledger', 'no settlement')})"}],
     }
 
 

@@ -1,10 +1,10 @@
 """Skills modulaires SolarSouk (Track 7)."""
-import hashlib
 import math
 import re
 import secrets
 
 from agent.llm import chat_json
+from agent import ledger
 from mcp_server.tunisovereign_mcp import (
     check_feeder_headroom,
     compute_pump_schedule,
@@ -12,11 +12,6 @@ from mcp_server.tunisovereign_mcp import (
 )
 
 
-def _local_commitment(private: dict, salt: bytes) -> str:
-    """C = SHA-256(node_id | exact_kwh | limit | salt), format du contrat C6.
-    Provisoire : sera remplacé par make_commitment de Ritej."""
-    data = f"{private['node_id']}|{private['exact_kwh']}|{private['limit']}|".encode("utf-8") + salt
-    return "0x" + hashlib.sha256(data).hexdigest()
 
 
 def _parse_start_time(text: str) -> str:
@@ -127,28 +122,39 @@ class PumpPeakShavingOptimizerSkill:
 
 
 class ZKGreenEnergyOriginProverSkill:
-    """Skill 3 : engagement cryptographique (le tx_hash reste mock jusqu'au code de Ritej).
+    """Skill 3 : engagement cryptographique et règlement (contrat C6).
 
-    Règlement (contrat C6) : exact_kwh = énergie de pompe déplacée dans la fenêtre solaire,
+    exact_kwh = énergie de pompe déplacée dans la fenêtre solaire,
     limit_kwh = limite d'export quotidienne du micro-réseau."""
 
     def __init__(self):
         self.skill_name = "ZKGreenEnergyOriginProverSkill"
 
-    def execute(self, node_code: str, within_limit: bool, exact_kwh: int = 0, limit_kwh: int = 0) -> dict:
+    def execute(
+        self,
+        node_code: str,
+        within_limit: bool,
+        exact_kwh: int = 0,
+        limit_kwh: int = 0,
+        governorate: str = "",
+        thread_id: str = "",
+    ) -> dict:
         # Le contrat rejetterait un règlement au-dessus de la limite : on ne l'ancre pas.
         if not within_limit or exact_kwh > limit_kwh:
             return {"commitment_hash": None, "tx_hash": None, "block_number": None}
 
-        salt = secrets.token_bytes(16)  # secret, jamais envoyé sur la chaîne
-        private = {"node_id": node_code, "exact_kwh": int(exact_kwh), "limit": int(limit_kwh)}
-        commitment = _local_commitment(private, salt)
-        tx_hash = "0x" + secrets.token_hex(32)  # mock jusqu'à anchor_settlement (C6)
+        salt = secrets.token_hex(16)  # secret, jamais envoyé sur la chaîne
+        private = {"node_id": node_code, "exact_kwh": int(exact_kwh), "limit_kwh": int(limit_kwh)}
+        commitment = ledger.commit(private, salt)
+        receipt = ledger.anchor(
+            commitment, governorate or "unknown", thread_id or "unknown", int(exact_kwh), int(limit_kwh)
+        )
         return {
             "commitment_hash": commitment,
-            "tx_hash": tx_hash,
-            "block_number": 12,
-            "salt": salt.hex(),
+            "tx_hash": receipt["tx_hash"],
+            "block_number": receipt["block_number"],
+            "ledger": receipt["mode"],
+            "salt": salt,
             "private_witness": private,
         }
 
