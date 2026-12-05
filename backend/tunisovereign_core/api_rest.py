@@ -2,6 +2,7 @@ from django.db.models import Q
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import mixins, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -136,6 +137,25 @@ class ZKReceiptViewSet(AppendOnlyViewSet):
     serializer_class = OnChainZKReceiptSerializer
     permission_classes = [role_policy(AUDIT_VIEW, AGENT_ADMIN)]
     filterset_fields = {"tx_hash": ["exact"], "network_name": ["exact"], "is_verified_on_chain": ["exact"]}
+
+    @action(detail=True, methods=["post"],
+            permission_classes=[role_policy((), (Role.STEG_AUDITOR, Role.GRID_ADMIN))])
+    def verify(self, request, pk=None):
+        """Recompute the commitment from the private witness + salt kept off-chain and compare it with the
+        anchored commitment. Neither the witness nor the salt is ever returned."""
+        receipt = self.get_object()
+        if not receipt.salt_hex or not receipt.private_witness_json:
+            return Response({"detail": "No private witness stored for this receipt (mock or refused plan)."}, status=409)
+        try:
+            from contracts.web3_zk_client import verify_commitment  # Ritej's Trust Layer
+        except Exception:
+            return Response({"detail": "Verifier unavailable (contracts.web3_zk_client not importable)."}, status=503)
+        try:
+            ok = bool(verify_commitment(receipt.private_witness_json, bytes.fromhex(receipt.salt_hex),
+                                        receipt.zk_commitment_hash))
+        except Exception:
+            return Response({"verified": False, "detail": "Verification failed (invalid witness or salt)."})
+        return Response({"verified": ok, "commitment_hash": receipt.zk_commitment_hash, "tx_hash": receipt.tx_hash})
 
 
 class DarjaIntentView(APIView):
