@@ -55,6 +55,7 @@ def main() -> None:
     if args.rules:
         os.environ["LLM_BACKEND"] = "rules"
     logging.getLogger("httpx").setLevel(logging.WARNING)  # pas de lignes HTTP dans la démo
+    os.environ.setdefault("SCORING_BACKEND", "stub")  # démo hors Django
 
     base = {"text": args.text, "node_code": args.node, "microgrid": args.microgrid}
     if args.pump_kw is not None:
