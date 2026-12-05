@@ -3,7 +3,7 @@ from typing import TypedDict, List
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 
-from agent.ml_stub import score_reading
+from agent import scoring
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
     IrradianceAndLoadForecasterSkill,
@@ -90,8 +90,8 @@ def node_score(state: AgentState) -> dict:
     if state["attempts"] > 0:
         return {"trace": state["trace"]}
     before = state["mcp_decision"]["feeder_load_before_pct"]
-    r = score_reading(state["parsed_intent"]["node_code"], "FEEDER_LOAD_PCT", before)
-    out = f"score_reading: {r['severity']} (score {r['score']}, forecast_24h {r['forecast_24h']})"
+    r, source = scoring.score(state["parsed_intent"]["node_code"], "FEEDER_LOAD_PCT", before)
+    out = f"score_reading ({source}): {r['severity']} (score {r['score']}, forecast_24h {r['forecast_24h']})"
     return {
         "anomaly_status": r["severity"],
         "trace": state["trace"] + [{"node": "ml_score", "output": out}],

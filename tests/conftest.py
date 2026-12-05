@@ -1,4 +1,5 @@
 import os
 
-# Tests sans reseau : le parseur Darja utilise les regles.
+# Tests sans réseau et sans base de données.
 os.environ["LLM_BACKEND"] = "rules"
+os.environ["SCORING_BACKEND"] = "stub"

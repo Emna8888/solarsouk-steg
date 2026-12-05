@@ -189,14 +189,55 @@ def test_policy_resource_exposes_capacity_and_limit():
 
 
 def test_agent_scores_feeder_load_pct(monkeypatch):
-    import agent.langgraph_agent as ag
+    import agent.scoring as scoring
 
     seen = {}
 
     def fake_score(node_code, metric, value):
         seen["metric"] = metric
-        return {"score": 1.0, "severity": "CRITICAL", "forecast_24h": value}
+        return {"score": 1.0, "severity": "CRITICAL", "forecast_24h": 0.0}, "test"
 
-    monkeypatch.setattr(ag, "score_reading", fake_score)
-    ag.run_agent({**BASE})
+    monkeypatch.setattr(scoring, "score", fake_score)
+    run_agent({**BASE})
     assert seen["metric"] == "FEEDER_LOAD_PCT"
+
+
+def test_stub_thresholds_follow_d4():
+    from agent.ml_stub import score_reading as stub
+
+    assert stub("N", "FEEDER_LOAD_PCT", 92.0)["severity"] == "LOW"
+    assert stub("N", "FEEDER_LOAD_PCT", 93.0)["severity"] == "CRITICAL"
+    assert stub("N", "FEEDER_LOAD_PCT", 86.0)["severity"] == "LOW"
+
+
+def test_scoring_uses_stub_when_forced():
+    import agent.scoring as scoring
+
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "stub"
+    assert r["severity"] == "CRITICAL"
+
+
+def test_scoring_uses_real_function_when_available(monkeypatch):
+    import agent.scoring as scoring
+
+    monkeypatch.setenv("SCORING_BACKEND", "auto")
+    monkeypatch.setattr(
+        scoring, "_load_real", lambda: (lambda n, m, v: {"score": 0.5, "severity": "LOW", "forecast_24h": 0.0})
+    )
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "ml_anomaly"
+    assert r["score"] == 0.5
+
+
+def test_scoring_falls_back_to_stub_when_real_function_is_unavailable(monkeypatch):
+    import agent.scoring as scoring
+
+    def unavailable():
+        raise ImportError("no Django here")
+
+    monkeypatch.setenv("SCORING_BACKEND", "auto")
+    monkeypatch.setattr(scoring, "_load_real", unavailable)
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "stub"
+    assert r["severity"] == "CRITICAL"
