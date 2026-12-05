@@ -37,5 +37,16 @@ def anchor(commitment_hash: str, governorate: str, thread_id: str, allocated: in
         tx = str(r["tx_hash"])
         if not tx.startswith("0x"):
             tx = "0x" + tx
-        return {"tx_hash": tx, "block_number": int(r["block_number"]), "mode": "chain"}
-    return {"tx_hash": "0x" + secrets.token_hex(32), "block_number": 12, "mode": "mock"}
+        return {
+            "tx_hash": tx, 
+            "block_number": int(r["block_number"]), 
+            "mode": "chain",
+            "network_name": "Foundry-Anvil-Local"
+        }
+    
+    return {
+        "tx_hash": "0x" + secrets.token_hex(32), 
+        "block_number": 12, 
+        "mode": "mock",
+        "mock": True
+    }
