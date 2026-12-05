@@ -263,7 +263,12 @@ def test_ledger_chain_mode_calls_anchor_settlement_and_adds_0x(monkeypatch):
     monkeypatch.setenv("LEDGER_BACKEND", "chain")
 
     r = ledger.anchor("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
-    assert r == {"tx_hash": "0x" + "ab" * 32, "block_number": 7, "mode": "chain"}
+    assert r == {
+        "tx_hash": "0x" + "ab" * 32,
+        "block_number": 7,
+        "mode": "chain",
+        "network_name": "Foundry-Anvil-Local",
+    }
     assert calls["args"] == ("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
 
 
