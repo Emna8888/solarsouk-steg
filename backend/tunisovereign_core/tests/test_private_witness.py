@@ -33,7 +33,7 @@ class PrivateWitnessTests(TestCase):
     def test_salt_and_witness_are_stored_privately_and_never_returned(self, agent):
         agent.return_value = {
             "thread_id": "t2", "commitment_hash": "0x" + "a" * 64, "tx_hash": "0x" + "b" * 64, "block_number": 3,
-            "salt": "ab" * 16, "private_witness": {"node_id": "TOZ-PUMP-01", "exact_kwh": 42, "limit": 3000}}
+            "salt": "ab" * 16, "private_witness": {"node_id": "TOZ-PUMP-01", "exact_kwh": 42, "limit_kwh": 3000}}
         self.client.force_authenticate(self.pro)
         r = self.client.post("/api/v1/darja-intent/", {"text": "hi"}, format="json")
         self.assertEqual(r.status_code, 200)
