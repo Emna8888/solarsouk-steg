@@ -30,6 +30,7 @@ The Django view fills microgrid, daily_export_limit_kwh and feeder_capacity_kw f
 thread_id, parsed_intent, anomaly_status, mcp_decision, commitment_hash, tx_hash, block_number, final_recommendation, confidence, trace.
 When a commitment is created, two extra keys: salt (hex string) and private_witness ({node_id, exact_kwh, limit_kwh}). The view stores them privately and removes them from the API response. mcp_decision and trace contain no node id and no exact kWh.
 When the plan is refused after the retries, or when the energy is above the daily limit: commitment_hash, tx_hash and block_number are null.
+It also returns mock (true when the ledger is simulated) and, in chain mode, network_name.
 
 ## Settlement (contract C6)
 

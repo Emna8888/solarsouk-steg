@@ -282,3 +282,25 @@ def test_agent_survives_ledger_failure(monkeypatch):
     r = run_agent({**BASE})
     assert r["tx_hash"] is None
     assert any("ledger error" in t["output"] for t in r["trace"])
+def test_agent_result_flags_mock_ledger():
+    r = run_agent({**BASE})
+    assert r["mock"] is True
+    assert "network_name" not in r
+
+
+def test_agent_result_has_network_name_in_chain_mode(monkeypatch):
+    import agent.ledger as ledger_module
+
+    monkeypatch.setattr(
+        ledger_module,
+        "anchor",
+        lambda *a, **k: {
+            "tx_hash": "0x" + "ab" * 32,
+            "block_number": 7,
+            "mode": "chain",
+            "network_name": "Foundry-Anvil-Local",
+        },
+    )
+    r = run_agent({**BASE})
+    assert r["mock"] is False
+    assert r["network_name"] == "Foundry-Anvil-Local"
