@@ -195,7 +195,7 @@ class DarjaIntentView(APIView):
                     public_inputs_json=result.get("mcp_decision") or {}, tx_hash=result["tx_hash"],
                     block_number=result.get("block_number") or 0,
                     salt_hex=result.get("salt") or "", private_witness_json=result.get("private_witness") or {},
-                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
+                    network_name=(result.get("network_name") or ("MOCK" if result.get("mock") else "Foundry-Anvil-Local"))[:32])
         public = {k: v for k, v in result.items() if k not in ("salt", "private_witness")}
         return Response({"execution_id": execution.id, **public})
 
