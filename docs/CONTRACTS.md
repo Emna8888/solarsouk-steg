@@ -155,11 +155,12 @@ JWT claims: `role`, `microgrid`, `wallet_address`. Django port **8000**.
 ### C8 — Environment variable names  (Ritej → all)
 
 ```
-DATABASE_URL, REDIS_URL, DJANGO_SECRET_KEY, JWT_ACCESS_MINUTES, JWT_REFRESH_DAYS
-GRPC_HMAC_SECRET, GRPC_PORT=50051
-LLM_BACKEND=groq|ollama, GROQ_API_KEY, OLLAMA_BASE_URL
-ANVIL_RPC_URL=http://anvil:8545, LEDGER_ADDRESS, DEPLOYER_PRIVATE_KEY
-N8N_ALERT_WEBHOOK_URL, N8N_INBOUND_URL
+DATABASE_URL, REDIS_URL, DJANGO_SECRET_KEY, DEBUG
+JWT_ACCESS_MINUTES, JWT_REFRESH_DAYS
+GROQ_API_KEY, OLLAMA_BASE_URL
+WEB3_RPC_URL=http://host.docker.internal:8545, CONTRACT_ADDRESS, AGENT_PRIVATE_KEY
+ANVIL_RPC_URL (optional fallback), LEDGER_ADDRESS (optional fallback)
+N8N_CRITICAL_WEBHOOK_URL, N8N_WEBHOOK_URL
 ```
 Every variable must also appear (with a dummy value) in `.env.example`.
 

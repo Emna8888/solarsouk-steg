@@ -133,20 +133,57 @@ def node_alert_auditor(state: AgentState) -> dict:
 
 
 def node_zk_proof(state: AgentState) -> dict:
-    d = state["mcp_decision"]
-    within = d.get("within_limit", False)
+    payload = state["payload"]
+    decision = state["mcp_decision"]
     skill = ZKGreenEnergyOriginProverSkill()
+
+    allocated_kwh = payload.get("allocated_kwh")
+    max_quota_kwh = payload.get("max_quota_kwh")
+
+    trace_output = f"Skill: {skill.skill_name}"
+
+    if not decision.get("within_limit", False):
+        trace_output += " | Skipped: feeder limit exceeded"
+
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "trace": state["trace"] + [
+                {"node": "zk_prover", "output": trace_output}
+            ],
+        }
+
+    if allocated_kwh is None or max_quota_kwh is None:
+        trace_output += " | Skipped: kWh allocation or quota missing"
+
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "trace": state["trace"] + [
+                {"node": "zk_prover", "output": trace_output}
+            ],
+        }
+
     receipt = skill.execute(
-        state["parsed_intent"]["node_code"],
-        within,
-        reading=d["feeder_load_after_pct"],
-        quota=FEEDER_LIMIT_PCT,
+        node_code=state["parsed_intent"]["node_code"],
+        within_limit=True,
+        governorate=(
+            state["parsed_intent"].get("microgrid") or "Tozeur"
+        ),
+        thread_id=state["thread_id"],
+        allocated_kwh=allocated_kwh,
+        max_quota_kwh=max_quota_kwh,
     )
+
     return {
         "commitment_hash": receipt["commitment_hash"] or "",
         "tx_hash": receipt["tx_hash"] or "",
         "block_number": receipt["block_number"] or 0,
-        "trace": state["trace"] + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name}"}],
+        "trace": state["trace"] + [
+            {"node": "zk_prover", "output": trace_output + " | Anchored"}
+        ],
     }
 
 

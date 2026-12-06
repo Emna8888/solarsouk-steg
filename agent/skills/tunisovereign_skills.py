@@ -4,6 +4,8 @@ import math
 import re
 import secrets
 
+from contracts.web3_zk_client import make_commitment, anchor_settlement
+
 from agent.llm import chat_json
 from mcp_server.tunisovereign_mcp import (
     check_feeder_headroom,
@@ -37,7 +39,7 @@ def _parse_start_time(text: str) -> str:
 
 _SYSTEM_PROMPT = (
     "Tu extrais l'intention d'un message en darija tunisienne, arabizi ou français "
-    "adressé à un système de gestion de pompe d'irrigation solaire. "
+    "adressé Ã  un système de gestion de pompe d'irrigation solaire. "
     'Réponds uniquement en JSON : {"device": "pump" ou "unknown", '
     '"requested_start": "HH:MM"} (format 24h). '
     '"ce soir" ou "el achiya" = 18:00. Si aucune heure n\'est donnée, utilise "12:00".'
@@ -122,19 +124,62 @@ class PumpPeakShavingOptimizerSkill:
 
 
 class ZKGreenEnergyOriginProverSkill:
-    """Skill 3 : engagement cryptographique (le tx_hash reste mock jusqu'au code de Ritej)."""
+    """Creates a private commitment and anchors it on Anvil."""
 
     def __init__(self):
         self.skill_name = "ZKGreenEnergyOriginProverSkill"
 
-    def execute(self, node_code: str, within_limit: bool, reading: float = 0.0, quota: float = 92.0) -> dict:
-        if not within_limit:
-            return {"commitment_hash": None, "tx_hash": None, "block_number": None}
+    def execute(
+        self,
+        node_code: str,
+        within_limit: bool,
+        governorate: str,
+        thread_id: str,
+        allocated_kwh: int,
+        max_quota_kwh: int,
+    ) -> dict:
 
-        salt = secrets.token_hex(16)  # secret, gardé hors chaîne
-        commitment = _local_commitment(node_code, reading, quota, salt)
-        tx_hash = "0x" + secrets.token_hex(32)  # mock jusqu'à anchor_settlement (C6)
-        return {"commitment_hash": commitment, "tx_hash": tx_hash, "block_number": 12, "salt": salt}
+        if not within_limit:
+            return {
+                "commitment_hash": None,
+                "tx_hash": None,
+                "block_number": None,
+                "salt": None,
+                "private_witness": None,
+            }
+
+        if allocated_kwh < 0 or max_quota_kwh <= 0:
+            raise ValueError("Invalid energy allocation or quota.")
+
+        if allocated_kwh > max_quota_kwh:
+            raise ValueError("Energy allocation exceeds daily quota.")
+
+        private_witness = {
+            "node_id": node_code,
+            "exact_kwh": int(allocated_kwh),
+            "limit_kwh": int(max_quota_kwh),
+        }
+
+        salt = secrets.token_hex(32)
+
+        commitment_hash = make_commitment(private_witness, salt)
+
+        chain_receipt = anchor_settlement(
+            commitment_hash=commitment_hash,
+            governorate=governorate,
+            thread_id=thread_id,
+            allocated=int(allocated_kwh),
+            max_quota=int(max_quota_kwh),
+        )
+
+        return {
+            "commitment_hash": chain_receipt["commitment_hash"],
+            "tx_hash": chain_receipt["tx_hash"],
+            "block_number": chain_receipt["block_number"],
+            "salt": salt,
+            "private_witness": private_witness,
+        }
+
 
 class IrradianceAndLoadForecasterSkill:
     """Skill 4 : prévision de production solaire (courbe en cloche simple, déterministe)."""

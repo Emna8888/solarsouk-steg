@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 
 import requests
@@ -14,20 +14,20 @@ def send_critical_anomaly_alert(event):
     if event.severity != "CRITICAL":
         return False
 
-    webhook_url = os.getenv("N8N_WEBHOOK_URL")
+    webhook_url = os.getenv("N8N_CRITICAL_WEBHOOK_URL") or os.getenv("N8N_WEBHOOK_URL")
 
     if not webhook_url:
-        logger.warning("N8N_WEBHOOK_URL is not configured.")
+        logger.warning("No n8n critical webhook URL is configured.")
         return False
 
     node = event.node
-    cooperative = node.coop
+    microgrid = node.microgrid
 
     payload = {
         "event_type": "critical_anomaly",
         "anomaly_status": "CRITICAL",
         "node_code": node.node_code,
-        "governorate": cooperative.governorate,
+        "governorate": microgrid.governorate,
         "anomaly_type": event.anomaly_type,
         "severity": event.severity,
         "detected_at": event.detected_at.isoformat(),
