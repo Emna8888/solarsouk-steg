@@ -154,10 +154,11 @@ class ZKGreenEnergyOriginProverSkill:
             "tx_hash": receipt["tx_hash"],
             "block_number": receipt["block_number"],
             "ledger": receipt["mode"],
+            "mock": bool(receipt.get("mock", False)),
+            "network_name": receipt.get("network_name"),
             "salt": salt,
             "private_witness": private,
         }
-
 
 class IrradianceAndLoadForecasterSkill:
     """Skill 4 : prévision de production solaire (courbe en cloche simple, déterministe)."""
@@ -177,4 +178,7 @@ class IrradianceAndLoadForecasterSkill:
             gen = peak * math.sin(math.pi * (h - self.SUNRISE_H) / (self.SUNSET_H - self.SUNRISE_H))
         else:
             gen = 0.0
-        return {"hour": hour, "forecast_gen_kw": round(gen, 1), "peak_gen_kw": round(peak, 1)}
+        return {
+            "forecast_gen_kw": round(gen, 2),
+            "peak_gen_kw": round(peak, 2),
+        }

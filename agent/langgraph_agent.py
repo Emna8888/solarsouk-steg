@@ -33,6 +33,7 @@ class AgentState(TypedDict):
     block_number: int
     salt: str
     private_witness: dict
+    ledger_info: dict
     final_recommendation: str
     confidence: float
     trace: List[dict]
@@ -162,6 +163,7 @@ def node_zk_proof(state: AgentState) -> dict:
             "block_number": 0,
             "salt": "",
             "private_witness": {},
+            "ledger_info": {}, 
             "trace": state["trace"]
             + [{"node": "zk_prover", "output": f"ledger error ({type(exc).__name__}): nothing anchored"}],
         }
@@ -172,6 +174,7 @@ def node_zk_proof(state: AgentState) -> dict:
         "block_number": receipt["block_number"] or 0,
         "salt": receipt.get("salt", ""),
         "private_witness": receipt.get("private_witness", {}),
+        "ledger_info": {"mock": receipt.get("mock", False), "network_name": receipt.get("network_name")}, 
         "trace": state["trace"]
         + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name} ({receipt.get('ledger', 'no settlement')})"}],
     }
@@ -246,6 +249,7 @@ def run_agent(payload: dict) -> dict:
         "block_number": 0,
         "salt": "",
         "private_witness": {},
+        "ledger_info": {},
         "final_recommendation": "",
         "confidence": 0.0,
         "trace": [],
@@ -269,4 +273,8 @@ def run_agent(payload: dict) -> dict:
     if final_state.get("salt"):
         result["salt"] = final_state["salt"]
         result["private_witness"] = final_state["private_witness"]
+        info = final_state.get("ledger_info") or {}
+        result["mock"] = bool(info.get("mock", False))
+        if info.get("network_name"):
+            result["network_name"] = info["network_name"]
     return result
