@@ -151,7 +151,7 @@ class ZKReceiptViewSet(AppendOnlyViewSet):
         except Exception:
             return Response({"detail": "Verifier unavailable (contracts.web3_zk_client not importable)."}, status=503)
         try:
-            ok = bool(verify_commitment(receipt.private_witness_json, bytes.fromhex(receipt.salt_hex),
+            ok = bool(verify_commitment(receipt.private_witness_json, receipt.salt_hex,
                                         receipt.zk_commitment_hash))
         except Exception:
             return Response({"verified": False, "detail": "Verification failed (invalid witness or salt)."})
@@ -195,7 +195,8 @@ class DarjaIntentView(APIView):
                     public_inputs_json=result.get("mcp_decision") or {}, tx_hash=result["tx_hash"],
                     block_number=result.get("block_number") or 0,
                     salt_hex=result.get("salt") or "", private_witness_json=result.get("private_witness") or {},
-                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
+                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local",
+                    is_verified_on_chain=not bool(result.get("mock", False)))
         public = {k: v for k, v in result.items() if k not in ("salt", "private_witness")}
         return Response({"execution_id": execution.id, **public})
 

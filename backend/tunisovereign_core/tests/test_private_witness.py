@@ -46,3 +46,30 @@ class PrivateWitnessTests(TestCase):
         item = self.client.get("/api/v1/zk-receipts/").data["results"][0]
         self.assertNotIn("salt_hex", item)
         self.assertNotIn("private_witness_json", item)
+
+    @patch("tunisovereign_core.api_rest.call_agent")
+    def test_mock_receipt_is_not_marked_as_on_chain_verified(self, agent):
+        agent.return_value = {
+            "thread_id": "mock-thread",
+            "commitment_hash": "0x" + "e" * 64,
+            "tx_hash": "0x" + "f" * 64,
+            "block_number": 12,
+            "salt": "cd" * 16,
+            "private_witness": {
+                "node_id": "TOZ-PUMP-01",
+                "exact_kwh": 42,
+                "limit_kwh": 3000,
+            },
+            "mock": True,
+        }
+        self.client.force_authenticate(self.pro)
+        response = self.client.post(
+            "/api/v1/darja-intent/",
+            {"text": "hi"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        receipt = OnChainZKReceipt.objects.get()
+        self.assertEqual(receipt.network_name, "MOCK")
+        self.assertFalse(receipt.is_verified_on_chain)

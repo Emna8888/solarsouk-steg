@@ -43,7 +43,7 @@ class VerifyEndpointTests(TestCase):
         self.assertNotIn("exact_kwh", str(r.data))
         args = self.verifier.call_args[0]
         self.assertEqual(args[0], WITNESS)                  # witness passed unchanged
-        self.assertEqual(args[1], bytes.fromhex("ab" * 16))  # salt as bytes
+        self.assertEqual(args[1], "ab" * 16)  # salt as hexadecimal text
         self.assertEqual(args[2], "0x" + "a" * 64)
 
     def test_only_auditor_and_admin_can_verify(self):

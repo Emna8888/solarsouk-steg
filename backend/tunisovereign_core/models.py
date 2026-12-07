@@ -113,7 +113,7 @@ class OnChainZKReceipt(models.Model):
     tx_hash = models.CharField(max_length=66, unique=True)
     block_number = models.PositiveIntegerField()
     network_name = models.CharField(max_length=32, default="Foundry-Anvil-Local")
-    is_verified_on_chain = models.BooleanField(default=True)
+    is_verified_on_chain = models.BooleanField(default=False)
     # PRIVATE (decision D5): never exposed by REST or GraphQL
     salt_hex = models.CharField(max_length=128, blank=True, default="", editable=False)
     private_witness_json = models.JSONField(default=dict, blank=True, editable=False)
