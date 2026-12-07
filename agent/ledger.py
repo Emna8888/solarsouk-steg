@@ -2,7 +2,8 @@
 
 LEDGER_BACKEND=chain : appelle anchor_settlement (Anvil doit tourner).
 Sinon (défaut) : mode simulé, pour les tests et la démo sans blockchain.
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import hashlib
 import json
 import os

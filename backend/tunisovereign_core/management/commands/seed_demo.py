@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 from django.core.management.base import BaseCommand
 from tunisovereign_core.models import EnergyNode, MicroGrid, StakeholderUser
 

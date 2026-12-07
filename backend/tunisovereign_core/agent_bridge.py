@@ -6,7 +6,8 @@ Set AGENT_STRICT=1 in .env to raise the real error instead of falling back (use 
 
 payload: {"trigger_source": "Darja_Voice|gRPC_Anomaly|Scheduled_Audit",
           "text": str (optional), "node_code": str (optional), "microgrid": str}
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import importlib
 import logging
 import os

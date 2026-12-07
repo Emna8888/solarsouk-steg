@@ -1,5 +1,7 @@
 """Stub de score_reading (contrat C3). Utilisé quand la fonction d'Amina n'est pas disponible
-(tests, démo hors Django). Même seuil qu'elle (D4) : CRITICAL au-dessus de 92 %, sinon LOW."""
+(tests, démo hors Django). Même seuil qu'elle (D4) : CRITICAL au-dessus de 92 %, sinon LOW.
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 
 FEEDER_CRITICAL_PCT = 92.0
 

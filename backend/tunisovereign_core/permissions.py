@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 from rest_framework.permissions import BasePermission
 
 from .models import StakeholderUser

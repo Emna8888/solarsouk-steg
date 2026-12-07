@@ -1,7 +1,8 @@
 
 """
 Django settings for config project.
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 
 import os
 from pathlib import Path

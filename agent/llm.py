@@ -1,4 +1,6 @@
-"""Appel LLM (Groq, API compatible OpenAI). Renvoie None si désactivé ou en cas d'échec."""
+"""Appel LLM (Groq, API compatible OpenAI). Renvoie None si désactivé ou en cas d'échec.
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import json
 import logging
 import os

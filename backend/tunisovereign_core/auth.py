@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import generics, permissions, serializers
 from rest_framework.response import Response

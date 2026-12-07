@@ -2,7 +2,8 @@
 
 It fires on ANY creation path (Amina's pipeline, REST, shell) because it listens to the model.
 Note: bulk_create() does not send post_save, so create events with .create() or .save().
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import logging
 
 from django.db import transaction

@@ -2,18 +2,6 @@
 """
 SolarSouk-STEG telemetry simulator.
 
-Generates six solar/electrical metrics across five Tunisian governorates.
-Injects three labelled anomalies:
-1. Evening feeder overload
-2. Voltage sag
-3. Inverter generation failure
-
-Each packet follows the fields defined in tunisovereign.proto.
-"""
-
-"""
-SolarSouk-STEG telemetry simulator.
-
 Generates six solar/electrical metrics for 12 nodes in 4 Tunisian micro-grids
 (Tozeur, Kebili, Tataouine, Sfax), following decision D2 of docs/CONTRACTS.md.
 
@@ -35,7 +23,8 @@ Each packet follows the fields defined in tunisovereign.proto.
 
 Usage:
     python -m simulator.tunisian_simulator --seed 42 --labels data/labels.json
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 
 import argparse
 import hashlib

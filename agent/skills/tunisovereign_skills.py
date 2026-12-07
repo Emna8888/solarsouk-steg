@@ -1,8 +1,7 @@
 
 """Skills modulaires SolarSouk (Track 7).
 
-Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor.
-"""
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor."""
 
 import math
 import re

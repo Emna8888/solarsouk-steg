@@ -1,7 +1,13 @@
+"""Contract integration tests.
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 import json
 import os
+import secrets
 from pathlib import Path
 
+import pytest
 from dotenv import load_dotenv
 from web3 import Web3
 from web3.exceptions import ContractLogicError
@@ -16,11 +22,10 @@ with artifact_path.open("r", encoding="utf-8") as file:
     artifact = json.load(file)
 
 rpc_url = os.getenv("WEB3_RPC_URL", "http://127.0.0.1:8545")
-
 w3 = Web3(Web3.HTTPProvider(rpc_url))
 
 if not w3.is_connected():
-    raise ConnectionError("Cannot connect to Anvil")
+    raise ConnectionError(f"Cannot connect to Anvil at {rpc_url}")
 
 if w3.eth.chain_id != 31337:
     raise ValueError("This test must run on local Anvil")
@@ -32,39 +37,41 @@ contract = w3.eth.contract(
 
 account = w3.eth.accounts[0]
 
-existing_hash = bytes.fromhex(
-    "1f4760384599d6f4dc71b30e99c96829585a1b222f6cf386a4a742bb7ac7ba24"
-)
 
-print("TEST 1 — Quota violation")
+def test_contract_rejects_quota_violation():
+    """The contract must reject allocated energy above the quota."""
 
-try:
-    contract.functions.anchorZKSettlement(
-        bytes.fromhex("aa" * 32),
-        "Kasserine",
-        "test-quota",
-        5000,
-        4200,
-    ).call({"from": account})
-
-    print("FAILED: Contract accepted an invalid quota")
-
-except ContractLogicError:
-    print("PASSED: Contract rejected allocated energy above quota")
+    with pytest.raises(ContractLogicError):
+        contract.functions.anchorZKSettlement(
+            bytes.fromhex("aa" * 32),
+            "Kasserine",
+            "test-quota",
+            5000,
+            4200,
+        ).call({"from": account})
 
 
-print("\nTEST 2 — Duplicate commitment")
+def test_contract_rejects_duplicate_commitment():
+    """The contract must reject a commitment that already exists."""
 
-try:
-    contract.functions.anchorZKSettlement(
-        existing_hash,
+    commitment = secrets.token_bytes(32)
+
+    tx_hash = contract.functions.anchorZKSettlement(
+        commitment,
         "Kasserine",
         "test-duplicate",
         100,
         200,
-    ).call({"from": account})
+    ).transact({"from": account})
 
-    print("FAILED: Contract accepted a duplicate commitment")
+    receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
+    assert receipt.status == 1
 
-except ContractLogicError:
-    print("PASSED: Contract rejected the duplicate commitment")
+    with pytest.raises(ContractLogicError):
+        contract.functions.anchorZKSettlement(
+            commitment,
+            "Kasserine",
+            "test-duplicate-again",
+            100,
+            200,
+        ).call({"from": account})

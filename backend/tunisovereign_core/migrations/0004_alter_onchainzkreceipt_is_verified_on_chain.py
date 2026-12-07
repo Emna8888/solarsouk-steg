@@ -1,4 +1,6 @@
-﻿from django.db import migrations, models
+﻿"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
+from django.db import migrations, models
 
 
 def mark_mock_receipts_unverified(apps, schema_editor):
