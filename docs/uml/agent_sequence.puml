@@ -10,11 +10,12 @@ participant "LangGraph agent\nrun_agent" as A
 participant "Skills\n(4 classes)" as S
 participant "Groq LLM\nllm.chat_json" as L
 participant "MCP tools (FastMCP)\nin-process calls" as M
-participant "ml_stub\nscore_reading (C3)" as ML
-participant "Ledger\nanchor_settlement (C6)" as C
+participant "score_reading (C3)\nml_anomaly or stub" as ML
+participant "Ledger (C6)\nmake_commitment,\nanchor_settlement" as C
 database "PostgreSQL" as DB
 
-U -> V : POST {text, node_code, microgrid,\noptional pump_kw, feeder_load_pct,\nforecast_gen_kw, panel_kwp, cloud_factor}
+U -> V : POST {text, node_code, microgrid,\noptional pump_kw, pump_hours, feeder_load_pct,\nforecast_gen_kw, panel_kwp, cloud_factor}
+V -> V : add microgrid, daily_export_limit_kwh, feeder_capacity_kw\n(and pump_kw from the node if missing)
 V -> B : call_agent(payload)
 B -> A : run_agent(payload)
 A -> A : thread_id, params, attempts = 0\n(MemorySaver checkpoint after each node)
@@ -36,25 +37,38 @@ S --> A : forecast_gen_kw (bell curve)\nused only if the payload gives no foreca
 A -> S : PumpPeakShavingOptimizerSkill.execute(intent, params)
 S -> M : compute_pump_schedule(node, requested_start, forecast_gen_kw)
 M --> S : optimized_start
-S -> M : check_feeder_headroom(requested hour)
+S -> M : check_feeder_headroom(requested hour, capacity_kw)
 M --> S : load_before_pct
-S -> M : check_feeder_headroom(optimized hour)
+S -> M : check_feeder_headroom(optimized hour, capacity_kw)
 M --> S : load_after_pct, within_limit (limit 92 %)
 S -> M : estimate_carbon_credits(kWh, microgrid)
 M --> S : carbon_credits_kg
 S --> A : mcp_decision
 
 == Node score (first pass only, skipped after a replan) ==
-A -> ML : score_reading(node_code, FEEDER_LOAD, load_before_pct)
-ML --> A : severity (anomaly_status)
+A -> ML : scoring.score(node_code, FEEDER_LOAD_PCT, load_before_pct)
+note right of ML : ml_anomaly.score_reading if Django is available,\notherwise the stub (CRITICAL above 92 %, else LOW)
+ML --> A : severity (anomaly_status), source
 
 == Node gate : conditional edge route_after_gate ==
 alt within_limit (PASS)
   note over A : route "prove"
-  A -> S : ZKGreenEnergyOriginProverSkill.execute(node_code, reading = load_after_pct, quota = 92)
-  S -> S : random salt (never sent on-chain)\ncommitment = SHA-256(node | reading | quota | salt)
-  S --> A : commitment_hash, tx_hash, block_number
-  note over S, C : tx_hash and block_number are mock until\nanchor_settlement (C6) on TuniSovereignLedger.sol
+  A -> S : ZKGreenEnergyOriginProverSkill.execute(node_code, within_limit,\nexact_kwh = pump_kw x pump_hours, limit_kwh = daily export limit,\ngovernorate, thread_id)
+  alt exact_kwh above limit_kwh
+    S --> A : no commitment (the contract would reject it)
+  else exact_kwh within limit_kwh
+    S -> S : random salt (hex, never sent on-chain)
+    S -> C : make_commitment({node_id, exact_kwh, limit_kwh}, salt)
+    C --> S : commitment_hash (salted SHA-256)
+    alt LEDGER_BACKEND = chain
+      S -> C : anchor_settlement(commitment_hash, governorate, thread_id,\nallocated = exact_kwh, max_quota = limit_kwh)
+      C --> S : tx_hash, block_number
+      note over S, C : if anchor_settlement raises (Anvil down), the agent catches it:\nnothing is anchored and the trace says "ledger error"
+    else mock (default)
+      S -> S : mock tx_hash and block_number
+    end
+    S --> A : commitment_hash, tx_hash, block_number, salt, private_witness
+  end
   A -> A : node finalize\nrecommendation, confidence = max(0.5, 0.95 - 0.15 x attempts)
 else FAIL and attempts < 2
   note over A : route "replan"
@@ -65,8 +79,9 @@ else FAIL and retries exhausted
   A -> A : node alert_auditor\nREFUSED, confidence = 0.0\ncommitment_hash, tx_hash, block_number = null
 end
 
-A --> B : C4 dict (thread_id, parsed_intent, anomaly_status, mcp_decision,\ncommitment_hash, tx_hash, block_number, final_recommendation, confidence, trace)
+A --> B : C4 dict (thread_id, parsed_intent, anomaly_status, mcp_decision,\ncommitment_hash, tx_hash, block_number, final_recommendation, confidence, trace)\n+ optional salt and private_witness
 B --> V : result
+V -> V : store salt and private_witness privately,\nremove them from the response
 V -> DB : save AgentLoopExecution (always)
 alt commitment_hash and tx_hash present
   V -> DB : save OnChainZKReceipt

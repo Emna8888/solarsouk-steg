@@ -1,14 +1,15 @@
 
-"""Skills modulaires SolarSouk (Track 7)."""
+"""Skills modulaires SolarSouk (Track 7).
 
-import hashlib
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor.
+"""
+
 import math
 import re
 import secrets
 
-from contracts.web3_zk_client import make_commitment, anchor_settlement
-
 from agent.llm import chat_json
+from agent import ledger
 from mcp_server.tunisovereign_mcp import (
     check_feeder_headroom,
     compute_pump_schedule,
@@ -16,24 +17,27 @@ from mcp_server.tunisovereign_mcp import (
 )
 
 
-def _local_commitment(node_code: str, reading: float, quota: float, salt: str) -> str:
-    """C = SHA-256(node_code | reading | quota | salt)."""
-    data = f"{node_code}|{reading:.1f}|{quota:.1f}|{salt}"
-    return "0x" + hashlib.sha256(data.encode("utf-8")).hexdigest()
-
-
 def _parse_start_time(text: str) -> str:
-    """Extract a requested time such as 18:00, 18h or 18h30."""
+    """Extract the requested time. Default to 12:00."""
     t = text.lower()
-    m = re.search(r"(?<!\d)(\d{1,2})\s*[:h]\s*(\d{2})?(?!\d)", t)
 
-    if m:
-        h, mn = int(m.group(1)), int(m.group(2) or 0)
-        if 0 <= h <= 23 and 0 <= mn <= 59:
-            return f"{h:02d}:{mn:02d}"
+    match = re.search(r"(?<!\d)(\d{1,2})\s*[:h]\s*(\d{2})?(?!\d)", t)
+
+    if match:
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d}"
 
     if "soir" in t or "el achiya" in t:
         return "18:00"
+
+    # Do not interpret an energy amount such as 18 kWh as a time.
+    match = re.search(r"(?<!\d)(\d{1,2})(?!\d)(?!\s*kwh)", t)
+
+    if match and 0 <= int(match.group(1)) <= 23:
+        return f"{int(match.group(1)):02d}:00"
 
     return "12:00"
 
@@ -56,6 +60,16 @@ def _parse_requested_kwh(text: str):
     return amount
 
 
+def _valid_kwh(value) -> bool:
+    """Check that an energy value is a positive number."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
 _SYSTEM_PROMPT = (
     "Tu extrais l'intention d'un message en darija tunisienne, arabizi ou français "
     "adressé à un système de gestion de pompe d'irrigation solaire. "
@@ -75,15 +89,6 @@ def _valid_time(value) -> bool:
     )
 
 
-def _valid_kwh(value) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value > 0
-    )
-
-
 class DarjaIntentParserSkill:
     """Skill 1: Darja/French text to structured intent."""
 
@@ -96,7 +101,7 @@ class DarjaIntentParserSkill:
         return {
             "device": (
                 "pump"
-                if any(w in t for w in ("pompa", "pompe", "pump"))
+                if any(word in t for word in ("pompa", "pompe", "pump"))
                 else "unknown"
             ),
             "requested_start": _parse_start_time(text),
@@ -156,6 +161,7 @@ class PumpPeakShavingOptimizerSkill:
         extra_kw: float = 15.0,
         forecast_gen_kw: float = 50.0,
         pump_kwh: float = 100.0,
+        capacity_kw: float = 100.0,
     ) -> dict:
         requested = intent.get("requested_start", "18:00")
         node_code = intent.get("node_code", "TOZ-FARM-01")
@@ -174,6 +180,7 @@ class PumpPeakShavingOptimizerSkill:
             extra_kw,
             requested,
             base_load_pct,
+            capacity_kw=capacity_kw,
             solar_kw=forecast_gen_kw,
         )
 
@@ -182,6 +189,7 @@ class PumpPeakShavingOptimizerSkill:
             extra_kw,
             optimized,
             base_load_pct,
+            capacity_kw=capacity_kw,
             solar_kw=forecast_gen_kw,
         )
 
@@ -200,7 +208,14 @@ class PumpPeakShavingOptimizerSkill:
 
 
 class ZKGreenEnergyOriginProverSkill:
-    """Creates a private commitment and anchors it on Anvil."""
+    """Skill 3: cryptographic commitment and settlement.
+
+    exact_kwh = allocated pump energy.
+    limit_kwh = daily energy quota.
+
+    The system creates a salted SHA-256 commitment.
+    It does not generate a zk-SNARK proof.
+    """
 
     def __init__(self):
         self.skill_name = "ZKGreenEnergyOriginProverSkill"
@@ -209,59 +224,69 @@ class ZKGreenEnergyOriginProverSkill:
         self,
         node_code: str,
         within_limit: bool,
-        governorate: str,
-        thread_id: str,
-        allocated_kwh: int,
-        max_quota_kwh: int,
+        exact_kwh: int = 0,
+        limit_kwh: int = 0,
+        governorate: str = "",
+        thread_id: str = "",
     ) -> dict:
 
-        if not within_limit:
-            return {
-                "commitment_hash": None,
-                "tx_hash": None,
-                "block_number": None,
-                "salt": None,
-                "private_witness": None,
-            }
-
-        if (
-            not isinstance(allocated_kwh, int)
-            or isinstance(allocated_kwh, bool)
-            or not isinstance(max_quota_kwh, int)
-            or isinstance(max_quota_kwh, bool)
-        ):
-            raise ValueError("Energy allocation and quota must be integers.")
-
-        if allocated_kwh <= 0 or max_quota_kwh <= 0:
-            raise ValueError("Invalid energy allocation or quota.")
-
-        if allocated_kwh > max_quota_kwh:
-            raise ValueError("Energy allocation exceeds daily quota.")
-
-        private_witness = {
-            "node_id": node_code,
-            "exact_kwh": allocated_kwh,
-            "limit_kwh": max_quota_kwh,
+        no_settlement = {
+            "commitment_hash": None,
+            "tx_hash": None,
+            "block_number": None,
         }
 
-        salt = secrets.token_hex(32)
+        # Reject settlement if the feeder policy gate fails.
+        if not within_limit:
+            return no_settlement
 
-        commitment_hash = make_commitment(private_witness, salt)
+        # Reject non-integer values and booleans.
+        if (
+            not isinstance(exact_kwh, int)
+            or isinstance(exact_kwh, bool)
+            or not isinstance(limit_kwh, int)
+            or isinstance(limit_kwh, bool)
+        ):
+            return no_settlement
 
-        chain_receipt = anchor_settlement(
-            commitment_hash=commitment_hash,
-            governorate=governorate,
-            thread_id=thread_id,
-            allocated=allocated_kwh,
-            max_quota=max_quota_kwh,
+        # Reject zero or negative values.
+        if exact_kwh <= 0 or limit_kwh <= 0:
+            return no_settlement
+
+        # Reject allocation above the daily quota.
+        if exact_kwh > limit_kwh:
+            return no_settlement
+
+        # Generate a private salt.
+        salt = secrets.token_hex(16)
+
+        private = {
+            "node_id": node_code,
+            "exact_kwh": exact_kwh,
+            "limit_kwh": limit_kwh,
+        }
+
+        # Create the salted commitment.
+        commitment = ledger.commit(private, salt)
+
+        # Anchor the commitment on the configured ledger.
+        receipt = ledger.anchor(
+            commitment,
+            governorate or "unknown",
+            thread_id or "unknown",
+            exact_kwh,
+            limit_kwh,
         )
 
         return {
-            "commitment_hash": chain_receipt["commitment_hash"],
-            "tx_hash": chain_receipt["tx_hash"],
-            "block_number": chain_receipt["block_number"],
+            "commitment_hash": commitment,
+            "tx_hash": receipt["tx_hash"],
+            "block_number": receipt["block_number"],
+            "ledger": receipt["mode"],
+            "mock": bool(receipt.get("mock", False)),
+            "network_name": receipt.get("network_name"),
             "salt": salt,
-            "private_witness": private_witness,
+            "private_witness": private,
         }
 
 
@@ -295,7 +320,6 @@ class IrradianceAndLoadForecasterSkill:
             gen = 0.0
 
         return {
-            "hour": hour,
-            "forecast_gen_kw": round(gen, 1),
-            "peak_gen_kw": round(peak, 1),
+            "forecast_gen_kw": round(gen, 2),
+            "peak_gen_kw": round(peak, 2),
         }

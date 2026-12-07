@@ -174,6 +174,7 @@ class DarjaIntentSerializer(serializers.Serializer):
     feeder_load_pct = serializers.FloatField(required=False, min_value=0, max_value=300)
     pump_kw = serializers.FloatField(required=False, min_value=0, max_value=1000)
     forecast_gen_kw = serializers.FloatField(required=False, min_value=0, max_value=10000)
+    pump_hours = serializers.FloatField(required=False, min_value=0, max_value=24)
 
     def validate_node_code(self, v):
         if not EnergyNode.objects.filter(node_code=v).exists():
