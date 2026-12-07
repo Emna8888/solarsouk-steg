@@ -39,20 +39,33 @@ Simulator ──gRPC──▶ Django 6 core (REST · GraphQL · gRPC · Channels
 
 ## 3. Quickstart
 
-### Option A — Docker (one command)
+### Option A — Docker
 
-```bash
-cp .env.example .env          # fill in values (see docs/CONTRACTS.md, section C8)
-docker compose up --build
+Prerequisites:
+- Docker Desktop running.
+- PostgreSQL running and accessible on host port 5433.
+- Anvil running and accessible on host port 8545.
+- A configured .env file based on .env.example.
+
+On Windows PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+# Edit .env and set your local configuration values.
+docker compose up --build -d
 ```
 
-| Service | URL / port |
+The current Compose file starts these services:
+
+| Service | URL |
 |---|---|
-| Django API / GraphQL | http://localhost:8000 · `/graphql/` |
-| gRPC | `localhost:50051` |
+| Django API | http://localhost:8000 |
+| GraphQL | http://localhost:8000/graphql/ |
 | Streamlit command center | http://localhost:8501 |
-| Anvil (local EVM, chain 31337) | http://localhost:8545 |
 | n8n | http://localhost:5678 |
+
+PostgreSQL and Anvil are external dependencies. Compose does not start them.
+The example configuration uses `host.docker.internal` to reach them from containers.
 
 ### Option B — local Python (step by step)
 

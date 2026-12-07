@@ -1,37 +1,26 @@
-version: '3.9'
 
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-tunisovereign_db}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  backend:
+    build: .
+    command: python backend/manage.py runserver 0.0.0.0:8000
+    env_file:
+      - .env
     ports:
-      - "5432:5432"
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-
-  anvil-blockchain:
-    image: ghcr.io/foundry-rs/foundry:latest
-    entrypoint: ["anvil", "--host", "0.0.0.0", "--port", "8545", "--block-time", "2"]
-    ports:
-      - "8545:8545"
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   dashboard:
     build: .
     command: streamlit run dashboard/streamlit_command_center.py --server.port 8501 --server.address 0.0.0.0
     env_file:
-      - .env.example
+      - .env
     ports:
       - "8501:8501"
+    environment:
+      BACKEND_API_URL: http://backend:8000
     depends_on:
-      - db
-      - redis
-      - anvil-blockchain
+      - backend
 
   n8n-boundary:
     image: docker.n8n.io/n8nio/n8n:latest

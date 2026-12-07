@@ -7,7 +7,7 @@ from agent.skills.tunisovereign_skills import (
     IrradianceAndLoadForecasterSkill,
     PumpPeakShavingOptimizerSkill,
     ZKGreenEnergyOriginProverSkill,
-    
+
 )
 from mcp_server.tunisovereign_mcp import get_feeder_policy
 
@@ -124,7 +124,7 @@ def test_agent_alerts_auditor_when_feeder_saturated():
     assert r["tx_hash"] is None
     assert r["final_recommendation"].startswith("REFUSED")
     assert r["confidence"] == 0.0
-# ---------- Parseur Darja : LLM avec repli sur les règles (sans réseau) ----------
+# ---------- Parseur Darja : LLM avec repli sur les rÃ¨gles (sans rÃ©seau) ----------
 
 def test_parser_uses_llm_answer_when_valid(monkeypatch):
     monkeypatch.setattr(skills_module, "chat_json", lambda system, user: {"device": "pump", "requested_start": "18:00"})

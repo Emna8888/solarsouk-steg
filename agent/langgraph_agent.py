@@ -3,7 +3,7 @@ from typing import TypedDict, List
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 import logging
-
+import math
 from agent import scoring
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
@@ -14,8 +14,8 @@ from agent.skills.tunisovereign_skills import (
 from mcp_server.tunisovereign_mcp import FEEDER_LIMIT_PCT, SOLAR_TARGET_START
 log = logging.getLogger(__name__)
 
-MAX_RETRIES = 2  # nombre maximum de re-plans avant l'alerte à l'auditeur
-DEFAULT_PUMP_HOURS = 4.0                 # durée de marche de la pompe (h) pour passer de kW à kWh
+MAX_RETRIES = 2  # nombre maximum de re-plans avant l'alerte ÃƒÂ  l'auditeur
+DEFAULT_PUMP_HOURS = 4.0                 # durÃƒÂ©e de marche de la pompe (h) pour passer de kW ÃƒÂ  kWh
 DEFAULT_DAILY_EXPORT_LIMIT_KWH = 500.0   # provisoire : fournie par la vue d'Emna (MicroGrid)
 DEFAULT_FEEDER_CAPACITY_KW = 100.0       # provisoire : fournie par la vue d'Emna (MicroGrid)
 
@@ -24,7 +24,7 @@ class AgentState(TypedDict):
     payload: dict
     thread_id: str
     params: dict          # le re-plan modifie pump_kw
-    attempts: int         # nombre de re-plans déjà faits
+    attempts: int         # nombre de re-plans dÃƒÂ©jÃƒÂ  faits
     parsed_intent: dict
     anomaly_status: str
     mcp_decision: dict
@@ -51,7 +51,7 @@ def node_parse_intent(state: AgentState) -> dict:
 
 
 def node_forecast(state: AgentState) -> dict:
-    """Prévision de production solaire. N'écrase pas une valeur donnée dans le payload."""
+    """PrÃƒÂ©vision de production solaire. N'ÃƒÂ©crase pas une valeur donnÃƒÂ©e dans le payload."""
     payload = state["payload"]
     skill = IrradianceAndLoadForecasterSkill()
     f = skill.execute(
@@ -89,7 +89,7 @@ def node_mcp_decision(state: AgentState) -> dict:
 
 
 def node_score(state: AgentState) -> dict:
-    """ML & Forecast (contrat C3). Scoré une seule fois, sur la situation d'origine."""
+    """ML & Forecast (contrat C3). ScorÃƒÂ© une seule fois, sur la situation d'origine."""
     if state["attempts"] > 0:
         return {"trace": state["trace"]}
     before = state["mcp_decision"]["feeder_load_before_pct"]
@@ -109,7 +109,7 @@ def node_policy_gate(state: AgentState) -> dict:
 
 
 def route_after_gate(state: AgentState) -> str:
-    """Conditional edge : où aller après le Policy Gate."""
+    """Conditional edge : oÃƒÂ¹ aller aprÃƒÂ¨s le Policy Gate."""
     if state["mcp_decision"].get("within_limit"):
         return "prove"
     if state["attempts"] < MAX_RETRIES:
@@ -144,41 +144,101 @@ def node_alert_auditor(state: AgentState) -> dict:
 
 def node_zk_proof(state: AgentState) -> dict:
     p = state["params"]
+    intent = state["parsed_intent"]
     within = state["mcp_decision"].get("within_limit", False)
     skill = ZKGreenEnergyOriginProverSkill()
-    try:
-        receipt = skill.execute(
-            state["parsed_intent"]["node_code"],
-            within,
-            exact_kwh=int(round(p["pump_kw"] * p["pump_hours"])),
-            limit_kwh=int(round(p["daily_limit_kwh"])),
-            governorate=state["parsed_intent"].get("microgrid") or "unknown",
-            thread_id=state["thread_id"],
-        )
-    except Exception as exc:  # registre indisponible : rien n'est ancré, l'agent ne plante pas
-        log.warning("Règlement impossible : %s", exc)
+
+    requested_kwh = intent.get("requested_kwh")
+    daily_limit = p.get("daily_limit_kwh")
+
+    if requested_kwh is None:
+        requested_kwh = p["pump_kw"] * p["pump_hours"]
+
+    valid_allocation = (
+        isinstance(requested_kwh, (int, float))
+        and not isinstance(requested_kwh, bool)
+        and math.isfinite(requested_kwh)
+        and requested_kwh > 0
+        and float(requested_kwh).is_integer()
+    )
+
+    valid_limit = (
+        isinstance(daily_limit, (int, float))
+        and not isinstance(daily_limit, bool)
+        and math.isfinite(daily_limit)
+        and daily_limit > 0
+    )
+
+    if not valid_allocation or not valid_limit:
         return {
             "commitment_hash": "",
             "tx_hash": "",
             "block_number": 0,
             "salt": "",
             "private_witness": {},
-            "ledger_info": {}, 
-            "trace": state["trace"]
-            + [{"node": "zk_prover", "output": f"ledger error ({type(exc).__name__}): nothing anchored"}],
+            "ledger_info": {},
+            "trace": state["trace"] + [{
+                "node": "zk_prover",
+                "output": "Invalid energy allocation. Nothing anchored."
+            }],
         }
-    # Pas de kWh exacts ni de code de noeud dans la trace : elle est enregistrée.
+
+    exact_kwh = int(requested_kwh)
+    limit_kwh = math.floor(daily_limit)
+
+    if not within or exact_kwh > limit_kwh:
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "salt": "",
+            "private_witness": {},
+            "ledger_info": {},
+            "trace": state["trace"] + [{
+                "node": "zk_prover",
+                "output": "Energy or feeder limit exceeded. Nothing anchored."
+            }],
+        }
+
+    try:
+        receipt = skill.execute(
+            intent["node_code"],
+            within,
+            exact_kwh=exact_kwh,
+            limit_kwh=limit_kwh,
+            governorate=intent.get("microgrid") or "unknown",
+            thread_id=state["thread_id"],
+        )
+    except Exception as exc:
+        log.warning("Settlement failed: %s", exc)
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "salt": "",
+            "private_witness": {},
+            "ledger_info": {},
+            "trace": state["trace"] + [{
+                "node": "zk_prover",
+                "output": f"ledger error ({type(exc).__name__}). Nothing anchored."
+            }],
+        }
+
     return {
-        "commitment_hash": receipt["commitment_hash"] or "",
-        "tx_hash": receipt["tx_hash"] or "",
-        "block_number": receipt["block_number"] or 0,
+        "commitment_hash": receipt.get("commitment_hash") or "",
+        "tx_hash": receipt.get("tx_hash") or "",
+        "block_number": receipt.get("block_number") or 0,
         "salt": receipt.get("salt", ""),
         "private_witness": receipt.get("private_witness", {}),
-        "ledger_info": {"mock": receipt.get("mock", False), "network_name": receipt.get("network_name")}, 
-        "trace": state["trace"]
-        + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name} ({receipt.get('ledger', 'no settlement')})"}],
+        "ledger_info": {
+            "mock": receipt.get("mock", False),
+            "network_name": receipt.get("network_name"),
+        },
+        "trace": state["trace"] + [{
+            "node": "zk_prover",
+            "output": f"Skill: {skill.skill_name} ({receipt.get('ledger', 'no settlement')})"
+        }],
     }
-
 
 def node_finalize(state: AgentState) -> dict:
     node_code = state["parsed_intent"]["node_code"]
@@ -269,7 +329,7 @@ def run_agent(payload: dict) -> dict:
         "confidence": final_state["confidence"],
         "trace": final_state["trace"],
     }
-    # Clés optionnelles (accord avec Emna) : stockées en privé par la vue, retirées de la réponse API.
+    # ClÃƒÂ©s optionnelles (accord avec Emna) : stockÃƒÂ©es en privÃƒÂ© par la vue, retirÃƒÂ©es de la rÃƒÂ©ponse API.
     if final_state.get("salt"):
         result["salt"] = final_state["salt"]
         result["private_witness"] = final_state["private_witness"]
