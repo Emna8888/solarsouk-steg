@@ -6,9 +6,6 @@ from django.test import TestCase
 
 from tunisovereign_core.models import AnomalyAndForecastEvent, EnergyNode, MicroGrid
 
-PAYLOAD_KEYS = {"event_id", "node_code", "microgrid", "anomaly_type", "severity", "score", "forecast_24h", "detected_at"}
-
-
 class AlertSignalTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -18,7 +15,7 @@ class AlertSignalTests(TestCase):
 
     def setUp(self):
         self.helper = Mock(return_value=True)
-        fake = types.SimpleNamespace(notify_critical_anomaly=self.helper)
+        fake = types.SimpleNamespace(send_critical_anomaly_alert=self.helper)
         patcher = patch.dict(sys.modules, {"tunisovereign_core.n8n_alerts": fake})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -29,13 +26,9 @@ class AlertSignalTests(TestCase):
                 node=self.node, anomaly_type="FEEDER_OVERLOAD", severity=severity,
                 isolation_forest_score=-0.5, forecasted_deficit_24h=12.5)
 
-    def test_new_critical_event_calls_the_helper_once_with_the_contract_payload(self):
+    def test_new_critical_event_calls_the_helper_once_with_the_event(self):
         event = self.make("CRITICAL")
-        self.helper.assert_called_once()
-        payload = self.helper.call_args[0][0]
-        self.assertEqual(set(payload), PAYLOAD_KEYS)
-        self.assertEqual((payload["event_id"], payload["node_code"], payload["microgrid"], payload["severity"]),
-                         (event.id, "KEB-PUMP-01", "Kebili Co-op", "CRITICAL"))
+        self.helper.assert_called_once_with(event)
 
     def test_non_critical_events_do_not_alert(self):
         self.make("LOW")
