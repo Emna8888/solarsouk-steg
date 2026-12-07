@@ -1,13 +1,15 @@
 import agent.skills.tunisovereign_skills as skills_module
 from agent.langgraph_agent import run_agent
+from agent import ledger
 
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
     IrradianceAndLoadForecasterSkill,
     PumpPeakShavingOptimizerSkill,
     ZKGreenEnergyOriginProverSkill,
-    _local_commitment,
+    
 )
+from mcp_server.tunisovereign_mcp import get_feeder_policy
 
 NODE = "KEB-PUMP-01"
 INTENT_18H = {"requested_start": "18:00", "node_code": NODE, "microgrid": "Kebili"}
@@ -76,23 +78,33 @@ def test_zk_no_commitment_when_over_limit():
 
 
 def test_zk_hash_format():
-    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, reading=80.0, quota=92.0)
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
     assert r["commitment_hash"].startswith("0x") and len(r["commitment_hash"]) == 66
     assert len(r["tx_hash"]) == 66
 
 
 def test_zk_commitment_is_verifiable_and_binding():
-    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, reading=80.0, quota=92.0)
-    assert _local_commitment(NODE, 80.0, 92.0, r["salt"]) == r["commitment_hash"]
-    assert _local_commitment(NODE, 99.0, 92.0, r["salt"]) != r["commitment_hash"]
-
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    assert ledger.commit(r["private_witness"], r["salt"]) == r["commitment_hash"]
+    tampered = {**r["private_witness"], "exact_kwh": 61}
+    assert ledger.commit(tampered, r["salt"]) != r["commitment_hash"]
 
 def test_zk_salt_makes_commitments_unique():
     s = ZKGreenEnergyOriginProverSkill()
-    a = s.execute(NODE, True, reading=80.0, quota=92.0)
-    b = s.execute(NODE, True, reading=80.0, quota=92.0)
+    a = s.execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    b = s.execute(NODE, True, exact_kwh=60, limit_kwh=500)
     assert a["commitment_hash"] != b["commitment_hash"]
 
+
+def test_zk_returns_salt_and_private_witness():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    assert r["private_witness"] == {"node_id": NODE, "exact_kwh": 60, "limit_kwh": 500}
+    assert len(r["salt"]) == 32
+
+
+def test_zk_refuses_when_energy_exceeds_daily_limit():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=600, limit_kwh=500)
+    assert r["commitment_hash"] is None and r["tx_hash"] is None
 
 # ---------- Agent complet (boucle du Policy Gate) ----------
 
@@ -159,3 +171,136 @@ def test_agent_runs_forecast_node_and_respects_payload_value():
     nodes = [t["node"] for t in r["trace"]]
     assert "forecast" in nodes
     assert "replan" in nodes  # 40 kW avec seulement 10 kW de solaire : refus puis re-plan
+
+def test_agent_returns_witness_and_keeps_public_decision_clean():
+    import json
+    r = run_agent({**BASE})
+    assert len(r["salt"]) == 32
+    assert r["private_witness"]["node_id"] == NODE
+    assert r["private_witness"]["exact_kwh"] == 60   # 15 kW x 4 h
+    assert NODE not in json.dumps(r["mcp_decision"])
+    assert "exact_kwh" not in r["mcp_decision"]
+
+def test_policy_resource_exposes_capacity_and_limit():
+    p = get_feeder_policy("FEEDER-KEB-01")
+    assert p["capacity_kw"] == 100.0
+    assert p["overload_limit_pct"] == 92.0
+
+
+def test_agent_scores_feeder_load_pct(monkeypatch):
+    import agent.scoring as scoring
+
+    seen = {}
+
+    def fake_score(node_code, metric, value):
+        seen["metric"] = metric
+        return {"score": 1.0, "severity": "CRITICAL", "forecast_24h": 0.0}, "test"
+
+    monkeypatch.setattr(scoring, "score", fake_score)
+    run_agent({**BASE})
+    assert seen["metric"] == "FEEDER_LOAD_PCT"
+
+
+def test_stub_thresholds_follow_d4():
+    from agent.ml_stub import score_reading as stub
+
+    assert stub("N", "FEEDER_LOAD_PCT", 92.0)["severity"] == "LOW"
+    assert stub("N", "FEEDER_LOAD_PCT", 93.0)["severity"] == "CRITICAL"
+    assert stub("N", "FEEDER_LOAD_PCT", 86.0)["severity"] == "LOW"
+
+
+def test_scoring_uses_stub_when_forced():
+    import agent.scoring as scoring
+
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "stub"
+    assert r["severity"] == "CRITICAL"
+
+
+def test_scoring_uses_real_function_when_available(monkeypatch):
+    import agent.scoring as scoring
+
+    monkeypatch.setenv("SCORING_BACKEND", "auto")
+    monkeypatch.setattr(
+        scoring, "_load_real", lambda: (lambda n, m, v: {"score": 0.5, "severity": "LOW", "forecast_24h": 0.0})
+    )
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "ml_anomaly"
+    assert r["score"] == 0.5
+
+
+def test_scoring_falls_back_to_stub_when_real_function_is_unavailable(monkeypatch):
+    import agent.scoring as scoring
+
+    def unavailable():
+        raise ImportError("no Django here")
+
+    monkeypatch.setenv("SCORING_BACKEND", "auto")
+    monkeypatch.setattr(scoring, "_load_real", unavailable)
+    r, source = scoring.score(NODE, "FEEDER_LOAD_PCT", 95.0)
+    assert source == "stub"
+    assert r["severity"] == "CRITICAL"
+
+def test_zk_uses_mock_ledger_by_default():
+    r = ZKGreenEnergyOriginProverSkill().execute(NODE, True, exact_kwh=60, limit_kwh=500)
+    assert r["ledger"] == "mock"
+
+
+def test_ledger_chain_mode_calls_anchor_settlement_and_adds_0x(monkeypatch):
+    import sys
+    import types
+
+    calls = {}
+
+    def fake_anchor(commitment_hash, governorate, thread_id, allocated, max_quota):
+        calls["args"] = (commitment_hash, governorate, thread_id, allocated, max_quota)
+        return {"tx_hash": "ab" * 32, "block_number": 7}
+
+    fake = types.ModuleType("contracts.web3_zk_client")
+    fake.anchor_settlement = fake_anchor
+    monkeypatch.setitem(sys.modules, "contracts", types.ModuleType("contracts"))
+    monkeypatch.setitem(sys.modules, "contracts.web3_zk_client", fake)
+    monkeypatch.setenv("LEDGER_BACKEND", "chain")
+
+    r = ledger.anchor("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
+    assert r == {
+        "tx_hash": "0x" + "ab" * 32,
+        "block_number": 7,
+        "mode": "chain",
+        "network_name": "Foundry-Anvil-Local",
+    }
+    assert calls["args"] == ("0x" + "11" * 32, "Kebili", "t-1", 60, 500)
+
+
+def test_agent_survives_ledger_failure(monkeypatch):
+    import agent.ledger as ledger_module
+
+    def broken(*args, **kwargs):
+        raise ConnectionError("Anvil is down")
+
+    monkeypatch.setattr(ledger_module, "anchor", broken)
+    r = run_agent({**BASE})
+    assert r["tx_hash"] is None
+    assert any("ledger error" in t["output"] for t in r["trace"])
+def test_agent_result_flags_mock_ledger():
+    r = run_agent({**BASE})
+    assert r["mock"] is True
+    assert "network_name" not in r
+
+
+def test_agent_result_has_network_name_in_chain_mode(monkeypatch):
+    import agent.ledger as ledger_module
+
+    monkeypatch.setattr(
+        ledger_module,
+        "anchor",
+        lambda *a, **k: {
+            "tx_hash": "0x" + "ab" * 32,
+            "block_number": 7,
+            "mode": "chain",
+            "network_name": "Foundry-Anvil-Local",
+        },
+    )
+    r = run_agent({**BASE})
+    assert r["mock"] is False
+    assert r["network_name"] == "Foundry-Anvil-Local"

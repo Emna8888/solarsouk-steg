@@ -2,8 +2,9 @@ import uuid
 from typing import TypedDict, List
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
+import logging
 
-from agent.ml_stub import score_reading
+from agent import scoring
 from agent.skills.tunisovereign_skills import (
     DarjaIntentParserSkill,
     IrradianceAndLoadForecasterSkill,
@@ -11,14 +12,18 @@ from agent.skills.tunisovereign_skills import (
     ZKGreenEnergyOriginProverSkill,
 )
 from mcp_server.tunisovereign_mcp import FEEDER_LIMIT_PCT, SOLAR_TARGET_START
+log = logging.getLogger(__name__)
 
 MAX_RETRIES = 2  # nombre maximum de re-plans avant l'alerte à l'auditeur
+DEFAULT_PUMP_HOURS = 4.0                 # durée de marche de la pompe (h) pour passer de kW à kWh
+DEFAULT_DAILY_EXPORT_LIMIT_KWH = 500.0   # provisoire : fournie par la vue d'Emna (MicroGrid)
+DEFAULT_FEEDER_CAPACITY_KW = 100.0       # provisoire : fournie par la vue d'Emna (MicroGrid)
 
 
 class AgentState(TypedDict):
     payload: dict
     thread_id: str
-    params: dict          # base_load_pct, pump_kw, forecast_gen_kw (le re-plan les modifie)
+    params: dict          # le re-plan modifie pump_kw
     attempts: int         # nombre de re-plans déjà faits
     parsed_intent: dict
     anomaly_status: str
@@ -26,6 +31,9 @@ class AgentState(TypedDict):
     commitment_hash: str
     tx_hash: str
     block_number: int
+    salt: str
+    private_witness: dict
+    ledger_info: dict
     final_recommendation: str
     confidence: float
     trace: List[dict]
@@ -66,6 +74,8 @@ def node_mcp_decision(state: AgentState) -> dict:
         base_load_pct=p["base_load_pct"],
         extra_kw=p["pump_kw"],
         forecast_gen_kw=p["forecast_gen_kw"],
+        pump_kwh=p["pump_kw"] * p["pump_hours"],
+        capacity_kw=p["capacity_kw"],
     )
     shift = decision["pump_shift"]
     out = (
@@ -83,8 +93,8 @@ def node_score(state: AgentState) -> dict:
     if state["attempts"] > 0:
         return {"trace": state["trace"]}
     before = state["mcp_decision"]["feeder_load_before_pct"]
-    r = score_reading(state["parsed_intent"]["node_code"], "FEEDER_LOAD", before)
-    out = f"score_reading: {r['severity']} (score {r['score']}, forecast_24h {r['forecast_24h']})"
+    r, source = scoring.score(state["parsed_intent"]["node_code"], "FEEDER_LOAD_PCT", before)
+    out = f"score_reading ({source}): {r['severity']} (score {r['score']}, forecast_24h {r['forecast_24h']})"
     return {
         "anomaly_status": r["severity"],
         "trace": state["trace"] + [{"node": "ml_score", "output": out}],
@@ -133,20 +143,40 @@ def node_alert_auditor(state: AgentState) -> dict:
 
 
 def node_zk_proof(state: AgentState) -> dict:
-    d = state["mcp_decision"]
-    within = d.get("within_limit", False)
+    p = state["params"]
+    within = state["mcp_decision"].get("within_limit", False)
     skill = ZKGreenEnergyOriginProverSkill()
-    receipt = skill.execute(
-        state["parsed_intent"]["node_code"],
-        within,
-        reading=d["feeder_load_after_pct"],
-        quota=FEEDER_LIMIT_PCT,
-    )
+    try:
+        receipt = skill.execute(
+            state["parsed_intent"]["node_code"],
+            within,
+            exact_kwh=int(round(p["pump_kw"] * p["pump_hours"])),
+            limit_kwh=int(round(p["daily_limit_kwh"])),
+            governorate=state["parsed_intent"].get("microgrid") or "unknown",
+            thread_id=state["thread_id"],
+        )
+    except Exception as exc:  # registre indisponible : rien n'est ancré, l'agent ne plante pas
+        log.warning("Règlement impossible : %s", exc)
+        return {
+            "commitment_hash": "",
+            "tx_hash": "",
+            "block_number": 0,
+            "salt": "",
+            "private_witness": {},
+            "ledger_info": {}, 
+            "trace": state["trace"]
+            + [{"node": "zk_prover", "output": f"ledger error ({type(exc).__name__}): nothing anchored"}],
+        }
+    # Pas de kWh exacts ni de code de noeud dans la trace : elle est enregistrée.
     return {
         "commitment_hash": receipt["commitment_hash"] or "",
         "tx_hash": receipt["tx_hash"] or "",
         "block_number": receipt["block_number"] or 0,
-        "trace": state["trace"] + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name}"}],
+        "salt": receipt.get("salt", ""),
+        "private_witness": receipt.get("private_witness", {}),
+        "ledger_info": {"mock": receipt.get("mock", False), "network_name": receipt.get("network_name")}, 
+        "trace": state["trace"]
+        + [{"node": "zk_prover", "output": f"Skill: {skill.skill_name} ({receipt.get('ledger', 'no settlement')})"}],
     }
 
 
@@ -206,6 +236,9 @@ def run_agent(payload: dict) -> dict:
             "base_load_pct": float(payload.get("feeder_load_pct", 80.0)),
             "pump_kw": float(payload.get("pump_kw", 15.0)),
             "forecast_gen_kw": float(payload.get("forecast_gen_kw", 50.0)),
+            "capacity_kw": float(payload.get("feeder_capacity_kw", DEFAULT_FEEDER_CAPACITY_KW)),
+            "pump_hours": float(payload.get("pump_hours", DEFAULT_PUMP_HOURS)),
+            "daily_limit_kwh": float(payload.get("daily_export_limit_kwh", DEFAULT_DAILY_EXPORT_LIMIT_KWH)),
         },
         "attempts": 0,
         "parsed_intent": {},
@@ -214,6 +247,9 @@ def run_agent(payload: dict) -> dict:
         "commitment_hash": "",
         "tx_hash": "",
         "block_number": 0,
+        "salt": "",
+        "private_witness": {},
+        "ledger_info": {},
         "final_recommendation": "",
         "confidence": 0.0,
         "trace": [],
@@ -221,7 +257,7 @@ def run_agent(payload: dict) -> dict:
 
     final_state = app.invoke(initial_state, config=config)
 
-    return {
+    result = {
         "thread_id": final_state["thread_id"],
         "parsed_intent": final_state["parsed_intent"],
         "anomaly_status": final_state["anomaly_status"],
@@ -233,3 +269,12 @@ def run_agent(payload: dict) -> dict:
         "confidence": final_state["confidence"],
         "trace": final_state["trace"],
     }
+    # Clés optionnelles (accord avec Emna) : stockées en privé par la vue, retirées de la réponse API.
+    if final_state.get("salt"):
+        result["salt"] = final_state["salt"]
+        result["private_witness"] = final_state["private_witness"]
+        info = final_state.get("ledger_info") or {}
+        result["mock"] = bool(info.get("mock", False))
+        if info.get("network_name"):
+            result["network_name"] = info["network_name"]
+    return result
