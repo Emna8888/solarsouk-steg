@@ -1,3 +1,4 @@
+
 # SolarSouk-STEG
 
 **Autonomous agrivoltaic and rooftop solar micro-grid balancing with a privacy-preserving carbon-credit commitment** — DS2 Capstone 2026–2027 (*TuniSovereign-AI*, Track 7), ISG Tunis.
