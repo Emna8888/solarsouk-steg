@@ -203,10 +203,10 @@ The following work-package areas are represented in the integrated repository. T
 
 | Package | Owner | Integrated code present | Final owner verification |
 |---|---|---|---|
-| Backend Core & Security | Emna Ghannem | Yes | Pending final test and API-flow confirmation |
-| Data Pipeline & Intelligence | Amina Ben Amor | Yes | Pending final gRPC/ML and telemetry-flow confirmation |
-| Agent Brain | Eya Ben Ayed | Yes | Pending final agent/MCP and skills verification |
-| Trust Layer & Command Center | Ritej Benissa | Yes | Pending final contract, dashboard, n8n and Docker verification |
+| Backend Core & Security | Emna Ghannem | Yes | |
+| Data Pipeline & Intelligence | Amina Ben Amor | Yes | |
+| Agent Brain | Eya Ben Ayed | Yes | |
+| Trust Layer & Command Center | Ritej Benissa | Yes | |
 
 ## 11. Known limitations and future work
 
