@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 import os
 import sys
 import hmac
@@ -82,11 +84,10 @@ def _init_django():
         django.setup()
         from tunisovereign_core import models
         from tunisovereign_core.agent_bridge import call_agent
-        from tunisovereign_core.n8n_alerts import send_critical_anomaly_alert
 
         models.EnergyNode.objects.exists()  # fails now if the DB is down
         print("Django database connected: telemetry will be saved.")
-        return {"models": models, "call_agent": call_agent, "send_critical_anomaly_alert": send_critical_anomaly_alert}
+        return {"models": models, "call_agent": call_agent}
     except Exception as exc:  # noqa: BLE001
         print(f"WARNING: database unavailable ({exc!r}); running in memory only.")
         return None
@@ -216,7 +217,6 @@ class TelemetryIngestServicer(
 
             agent_calls = 0
             seen = set()
-            alerted = set()
             for event in events:
                 node = nodes.get(event["node_code"])
                 if node is None:
@@ -229,12 +229,6 @@ class TelemetryIngestServicer(
                 )
 
                 key = (event["node_code"], event["anomaly_type"])
-                if event["severity"] == "CRITICAL" and key not in alerted:
-                    alerted.add(key)
-                    try:
-                        self.db["send_critical_anomaly_alert"](row)
-                    except Exception as exc:  # noqa: BLE001
-                        print("N8N ALERT ERROR:", repr(exc))
                 if (
                     event["severity"] != "CRITICAL"
                     or key in seen

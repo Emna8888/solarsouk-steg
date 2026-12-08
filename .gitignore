@@ -29,3 +29,5 @@ broadcast/
 .idea/
 *.swp
 db.sqlite3
+
+tools/plantuml.jar

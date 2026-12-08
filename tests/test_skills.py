@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 import agent.skills.tunisovereign_skills as skills_module
 from agent.langgraph_agent import run_agent
 from agent import ledger

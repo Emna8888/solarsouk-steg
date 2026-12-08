@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 from django.db.models import Q
 from django.db import transaction
 from django.utils import timezone
@@ -141,17 +143,26 @@ class ZKReceiptViewSet(AppendOnlyViewSet):
     @action(detail=True, methods=["post"],
             permission_classes=[role_policy((), (Role.STEG_AUDITOR, Role.GRID_ADMIN))])
     def verify(self, request, pk=None):
-        """Recompute the commitment from the private witness + salt kept off-chain and compare it with the
-        anchored commitment. Neither the witness nor the salt is ever returned."""
+        """Recompute the off-chain commitment; require a receipt recorded as anchored first.
+
+        This checks the witness and salt against the stored commitment. It does not
+        independently query the blockchain or verify a zk-SNARK proof.
+        Neither the witness nor the salt is ever returned.
+        """
         receipt = self.get_object()
+        if receipt.network_name == "MOCK" or not receipt.is_verified_on_chain:
+            return Response(
+                {"verified": False, "detail": "This receipt is not recorded as anchored on-chain."},
+                status=409,
+            )
         if not receipt.salt_hex or not receipt.private_witness_json:
-            return Response({"detail": "No private witness stored for this receipt (mock or refused plan)."}, status=409)
+            return Response({"detail": "No private witness stored for this receipt."}, status=409)
         try:
             from contracts.web3_zk_client import verify_commitment  # Ritej's Trust Layer
         except Exception:
             return Response({"detail": "Verifier unavailable (contracts.web3_zk_client not importable)."}, status=503)
         try:
-            ok = bool(verify_commitment(receipt.private_witness_json, bytes.fromhex(receipt.salt_hex),
+            ok = bool(verify_commitment(receipt.private_witness_json, receipt.salt_hex,
                                         receipt.zk_commitment_hash))
         except Exception:
             return Response({"verified": False, "detail": "Verification failed (invalid witness or salt)."})
@@ -195,7 +206,8 @@ class DarjaIntentView(APIView):
                     public_inputs_json=result.get("mcp_decision") or {}, tx_hash=result["tx_hash"],
                     block_number=result.get("block_number") or 0,
                     salt_hex=result.get("salt") or "", private_witness_json=result.get("private_witness") or {},
-                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local")
+                    network_name="MOCK" if result.get("mock") else "Foundry-Anvil-Local",
+                    is_verified_on_chain=not bool(result.get("mock", False)))
         public = {k: v for k, v in result.items() if k not in ("salt", "private_witness")}
         return Response({"execution_id": execution.id, **public})
 

@@ -1,4 +1,6 @@
-"""Accès à score_reading (contrat C3) : fonction d'Amina si Django est disponible, sinon stub."""
+"""Accès à score_reading (contrat C3) : fonction d'Amina si Django est disponible, sinon stub.
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import importlib
 import logging
 import os

@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 import uuid
 from typing import TypedDict, List
 from langgraph.graph import StateGraph, END

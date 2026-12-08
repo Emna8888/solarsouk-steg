@@ -2,7 +2,8 @@
 
 One query can go MicroGrid -> Nodes -> latest anomalies -> agent execution -> on-chain receipt.
 Each relation is loaded with a DataLoader, so the number of SQL queries stays constant (no N+1).
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime

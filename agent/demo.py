@@ -4,7 +4,8 @@
     python -m agent.demo --feeder-load 95
     python -m agent.demo --text "nheb nchaghel el pompa ala 6 el achiya"
     python -m agent.demo --rules --text "pompa 18:00"
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 import argparse
 import logging
 import os

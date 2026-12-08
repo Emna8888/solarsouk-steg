@@ -53,6 +53,7 @@ class StakeholderUser {
   governorate : str {indexed}
   wallet_address : str
   preferred_dialect : str
+  microgrid : FK (nullable)
 }
 
 class MicroGrid {
@@ -114,6 +115,10 @@ class OnChainZKReceipt {
   block_number : int
   network_name : str
   is_verified_on_chain : bool
+  salt_hex : str {private}
+  private_witness_json : JSON {private}
+  --
+  OneToOne(agent_execution)
 }
 
 class PumpSchedule {
@@ -138,8 +143,9 @@ class NetMeterSettlement {
   carbon_credits_kg : float
   status : SettlementStatus
   --
-  check(kwh >= 0)
+  check(kwh_exported >= 0 AND kwh_imported >= 0)
   check(period_end >= period_start)
+  index(node, -period_end)
 }
 
 StakeholderUser --|> AbstractUser

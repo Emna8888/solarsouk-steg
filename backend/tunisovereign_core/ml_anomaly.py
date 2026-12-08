@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 from collections import defaultdict, deque
 
 import numpy as np
@@ -449,5 +451,3 @@ Bel tounsi : chnowa taamel ?
 - Ken fama 48 heures de données, ta5ou zeda el tendance bin nharin.
 -
 """
-
-

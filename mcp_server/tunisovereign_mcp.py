@@ -1,4 +1,6 @@
-"""Serveur MCP SolarSouk (Track 7) - contrat C5."""
+"""Serveur MCP SolarSouk (Track 7) - contrat C5.
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("SolarSouk-MCP")

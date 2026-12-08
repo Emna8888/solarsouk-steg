@@ -9,7 +9,8 @@ Evaluate the anomaly engine on simulator data using the labels file.
 Usage:
     python -m simulator.evaluate_ml
     python -m simulator.evaluate_ml --report reports/ml_metrics.md
-"""
+
+Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
 
 import argparse
 import os

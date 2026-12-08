@@ -1,3 +1,5 @@
+"""Contributors: Ritej Ben Issa, Emna Ghanem, Aya Ben Ayed, Amina Ben Amor"""
+
 import logging
 import os
 
@@ -15,6 +17,10 @@ def send_critical_anomaly_alert(event):
         return False
 
     webhook_url = os.getenv("N8N_CRITICAL_WEBHOOK_URL") or os.getenv("N8N_WEBHOOK_URL")
+
+    # Use the Docker hostname inside containers and localhost on Windows.
+    if webhook_url and os.getenv("N8N_USE_LOCALHOST", "").lower() in {"1", "true", "yes"}:
+        webhook_url = webhook_url.replace("n8n-boundary", "localhost")
 
     if not webhook_url:
         logger.warning("No n8n critical webhook URL is configured.")
