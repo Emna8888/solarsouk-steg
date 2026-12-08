@@ -143,11 +143,20 @@ class ZKReceiptViewSet(AppendOnlyViewSet):
     @action(detail=True, methods=["post"],
             permission_classes=[role_policy((), (Role.STEG_AUDITOR, Role.GRID_ADMIN))])
     def verify(self, request, pk=None):
-        """Recompute the commitment from the private witness + salt kept off-chain and compare it with the
-        anchored commitment. Neither the witness nor the salt is ever returned."""
+        """Recompute the off-chain commitment; require a receipt recorded as anchored first.
+
+        This checks the witness and salt against the stored commitment. It does not
+        independently query the blockchain or verify a zk-SNARK proof.
+        Neither the witness nor the salt is ever returned.
+        """
         receipt = self.get_object()
+        if receipt.network_name == "MOCK" or not receipt.is_verified_on_chain:
+            return Response(
+                {"verified": False, "detail": "This receipt is not recorded as anchored on-chain."},
+                status=409,
+            )
         if not receipt.salt_hex or not receipt.private_witness_json:
-            return Response({"detail": "No private witness stored for this receipt (mock or refused plan)."}, status=409)
+            return Response({"detail": "No private witness stored for this receipt."}, status=409)
         try:
             from contracts.web3_zk_client import verify_commitment  # Ritej's Trust Layer
         except Exception:

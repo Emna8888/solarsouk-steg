@@ -54,7 +54,6 @@ class StakeholderUser {
   wallet_address : str
   preferred_dialect : str
   microgrid : FK (nullable)
-  microgrid : FK (nullable)
 }
 
 class MicroGrid {
