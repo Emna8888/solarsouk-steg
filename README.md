@@ -1,8 +1,8 @@
 # SolarSouk-STEG
 
-**Autonomous agrivoltaic & rooftop solar micro-grid balancing with a ZK carbon-credit cooperative** — DS2 Capstone 2026–2027 (*TuniSovereign-AI*, Track 7), ISG Tunis.
+**Autonomous agrivoltaic and rooftop solar micro-grid balancing with a privacy-preserving carbon-credit commitment** — DS2 Capstone 2026–2027 (*TuniSovereign-AI*, Track 7), ISG Tunis.
 
-> Smart-inverter telemetry streams in over gRPC → IsolationForest detects feeder overloads and voltage anomalies → a LangGraph agent plans a response (pump rescheduling) using a custom FastMCP server → a privacy-preserving commitment is anchored on a Solidity smart contract for net-metering and carbon-credit settlement → everything is visible on a live Streamlit command center, with n8n sending the alerts.
+> Smart-inverter telemetry is simulated and ingested through gRPC; anomaly detection supports feeder-overload and voltage checks; a LangGraph agent plans pump rescheduling through project skills and MCP tools; a salted commitment can be anchored through a Solidity contract; and the Streamlit dashboard and n8n are provided for monitoring and alerts.
 
 - **Team:** Emna Ghannem · Amina Ben Amor · Eya Ben Ayed · Ritej Benissa
 - **Section / Group / Track:** `<BI2>` · `<group 2>` · Track 7
@@ -11,51 +11,58 @@
 
 ## 1. The problem
 
-Farms and SMEs in high-sun governorates (Tozeur, Kebili, Tataouine, Sfax) face summer grid overloads when irrigation pumps run in the low-sun evening, and lack automated net-metering settlement and verifiable carbon-credit aggregation.
+Farms and SMEs in high-sun governorates (Tozeur, Kebili, Tataouine, Sfax) can face grid overload when irrigation pumps operate during low-sun evening hours. The project demonstrates telemetry monitoring, pump-schedule recommendations, and a verifiable settlement workflow.
 
 ## 2. Architecture (6 layers)
 
+```text
+Simulator ──gRPC──▶ Django core (REST · GraphQL · JWT/RBAC)
+                         │
+                         ├──▶ ML anomaly scoring
+                         │
+                         └──▶ LangGraph agent ◀──▶ MCP server + skills
+                                      │
+                                      ▼
+                              Web3.py client
+                                      │
+                                      ▼
+                         TuniSovereignLedger.sol
+                                      │
+                  Streamlit dashboard ◀──┘
+                         ▲
+                         └──── n8n alerts / webhooks
 ```
-Simulator ──gRPC──▶ Django 6 core (REST · GraphQL · gRPC · Channels/SSE · JWT 4 roles) ──▶ PostgreSQL / Redis
-                         │                                   │
-                         ▼                                   ▼
-              ML: IsolationForest + Z-score        LangGraph agent ◀──▶ FastMCP server + skills
-                         │                                   │
-                         └──────────────▶ Web3.py ──▶ TuniSovereignLedger.sol (Anvil)
-                                                             │
-                         Streamlit dashboard ◀───────────────┘        n8n ◀── webhooks (alerts)
-```
-
-> TODO (Ritej): replace with the final architecture diagram image (`docs/img/architecture.png`).
 
 | Layer | Technology | Folder |
 |---|---|---|
-| 1. Backend & APIs | Django 6, DRF, SimpleJWT, Strawberry GraphQL (DataLoader), gRPC | `backend/`, `protos/`, `grpc_service/` |
-| 2. Simulator & ML | NumPy, scikit-learn IsolationForest, rolling Z-score | `simulator/`, `backend/.../ml_anomaly.py` |
-| 3. Agent | LangGraph + PostgreSQL checkpointer, Groq / Ollama | `agent/` |
-| 4. MCP & skills | FastMCP, unit-tested skills | `mcp_server/`, `agent/skills/` |
-| 5. Blockchain & privacy | Solidity, Web3.py, Foundry Anvil, salted SHA-256 commitments | `contracts/` |
-| 6. Dashboard & automation | Streamlit + Plotly, n8n, Docker Compose | `dashboard/`, `workflows/` |
+| 1. Backend & APIs | Django, Django REST Framework, SimpleJWT, Strawberry GraphQL | `backend/` |
+| 2. Simulator & telemetry | Python simulator, Protocol Buffers, gRPC | `simulator/`, `protos/`, `grpc_service/` |
+| 3. ML scoring | scikit-learn, NumPy, anomaly-scoring implementation and fallback | `backend/`, `agent/` |
+| 4. Agent & MCP | LangGraph, FastMCP, project skills | `agent/`, `mcp_server/` |
+| 5. Blockchain & privacy | Solidity, Web3.py, Foundry/Anvil, salted SHA-256 commitments | `contracts/` |
+| 6. Dashboard & automation | Streamlit, Plotly, n8n, Docker Compose | `dashboard/`, `workflows/` |
+
+The diagram is a high-level view of the intended data flow. Individual integrations and external dependencies must be checked using the verification steps below.
 
 ## 3. Quickstart
 
-### Option A — Docker
+### Option A — Docker Compose
 
 Prerequisites:
 - Docker Desktop running.
-- PostgreSQL running and accessible on host port 5433.
-- Anvil running and accessible on host port 8545.
-- A configured .env file based on .env.example.
+- PostgreSQL available on the host at the port/configuration expected by `.env`.
+- Anvil available on the host at the RPC URL expected by `.env` if blockchain mode is being demonstrated.
+- A local `.env` file configured from `.env.example`.
 
 On Windows PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set your local configuration values.
+# Edit .env and set local configuration values.
 docker compose up --build -d
 ```
 
-The current Compose file starts these services:
+The current `docker-compose.yml` starts these services:
 
 | Service | URL |
 |---|---|
@@ -64,10 +71,9 @@ The current Compose file starts these services:
 | Streamlit command center | http://localhost:8501 |
 | n8n | http://localhost:5678 |
 
-PostgreSQL and Anvil are external dependencies. Compose does not start them.
-The example configuration uses `host.docker.internal` to reach them from containers.
+**Important:** the current Compose file does not start PostgreSQL or Anvil. They are external dependencies and must be started/configured separately when required. The Compose file also does not, by itself, prove that the full end-to-end demo flow works; follow the verification checklist in Section 8.
 
-### Option B — local Python (step by step)
+### Option B — local Python
 
 ```bash
 python -m venv .venv
@@ -75,63 +81,139 @@ source .venv/bin/activate            # Windows Git Bash: source .venv/Scripts/ac
 pip install -r requirements.txt
 
 # Django backend
-cd backend
-python manage.py migrate
-python manage.py seed_demo           # 4 micro-grids, 12 nodes, 4 users (password: Demo12345!)
-python manage.py check
-cd ..
+python backend/manage.py migrate
+python backend/manage.py seed_demo
+python backend/manage.py check
 
-# gRPC stubs, simulator, ML, agent, dashboard
+# Generate gRPC stubs
 python -m grpc_tools.protoc -I./protos --python_out=./grpc_service --grpc_python_out=./grpc_service ./protos/tunisovereign.proto
+```
+
+Run individual components in separate terminals as needed:
+
+```bash
 python simulator/tunisian_simulator.py
-python backend/tunisovereign_core/ml_anomaly.py            # prints Precision / Recall / F1
+python backend/tunisovereign_core/ml_anomaly.py
 python agent/langgraph_agent.py
 streamlit run dashboard/streamlit_command_center.py
 ```
 
-## 4. Demo path (5 minutes)
+Some components require environment variables and external services. Consult `.env.example` and the relevant component documentation before starting them.
 
-1. Start the stack → 2. simulator streams inverter telemetry over gRPC → 3. an injected evening overload appears on the dashboard → 4. the agent runs (nodes and loop visible in the trace viewer) and shifts the pump into the solar window → 5. a `tx_hash` appears → 6. verify the receipt (commitment recomputed from the witness + salt) → 7. n8n alert received.
+## 4. Demonstration flow
+
+The planned demonstration is:
+
+1. Start the required services.
+2. Send simulated inverter telemetry through gRPC.
+3. Show an overload or voltage anomaly.
+4. Submit an agent request and inspect its trace and pump-scheduling recommendation.
+5. In blockchain mode, anchor a commitment and capture the transaction receipt.
+6. Verify the commitment/receipt.
+7. Show the dashboard and configured n8n alert.
+
+Only describe a step as successfully demonstrated if it has been run on the final integrated `main` branch.
 
 ## 5. Roles (JWT RBAC)
 
-`PROSUMER` · `STEG_AUDITOR` · `GRID_ADMIN` · `AGENT_SERVICE` — permissions are listed in `docs/CONTRACTS.md` (C7).
+The four application roles are:
+
+- `PROSUMER`
+- `STEG_AUDITOR`
+- `GRID_ADMIN`
+- `AGENT_SERVICE`
+
+See [`docs/CONTRACTS.md`](docs/CONTRACTS.md), section C7, for the documented role permissions and API contract.
 
 ## 6. ML evaluation
 
-TODO (Amina): paste the Precision / Recall / F1 table from `reports/ml_metrics.md`.
+The repository's `reports/ml_metrics.md` records the following simulator evaluation (train: seven normal days, seeds 1–7; test: seed 42 with three injected anomalies):
 
-| Detector | Precision | Recall | F1 |
-|---|---|---|---|
-| IsolationForest | | | |
-| Rolling Z-score | | | |
+| Configuration | Precision | Recall | F1 |
+|---|---:|---:|---:|
+| Rules + Z-score + IsolationForest | 0.60 | 1.00 | 0.75 |
+| Rules + IsolationForest | 0.75 | 1.00 | 0.8571 |
 
-## 7. Privacy and the ZK layer
+The same report separately records a gRPC benchmark of 500 samples, 30 injected anomalies, and 25 detected anomalies (precision 0.8000, recall 0.6667, F1 0.7273). These are different evaluation setups and must not be combined or attributed to a single detector without further evidence.
 
-Exact meter readings, farm identity and location never leave the database. On-chain we store only a salted SHA-256 commitment, the governorate, the thread id and public numbers (kWh settled, daily limit). The contract rejects settlements above the limit and refuses a commitment that was already anchored, which prevents double counting of carbon credits. **Limitation:** this is a cryptographic commitment (accepted by the specification); the limit check uses public numbers. A Circom/SnarkJS range proof could hide the numbers as well.
+## 7. Privacy and blockchain scope
 
-## 8. Tests
+Exact meter readings, farm identity, and location are intended to remain off-chain. The current documented commitment approach uses a salted SHA-256 hash. It is **not a zk-SNARK proof**: the commitment supports integrity/binding, while the documented settlement limit check uses public numeric inputs. A future extension could add a range proof (for example, using Circom/SnarkJS) to prove constraints without revealing the underlying values.
+
+The local blockchain demonstration depends on the configured Anvil network and deployed contract. A mock-ledger result is not the same as an on-chain transaction; identify which mode produced any receipt shown during the defense.
+
+## 8. Tests and final verification
+
+Install dependencies first:
 
 ```bash
-pytest                      # TODO: list per package
+pip install -r requirements.txt
 ```
+
+Run the Django test suite:
+
+```bash
+python backend/manage.py test
+```
+
+Run the pytest suite:
+
+```bash
+python -m pytest -q
+```
+
+Run Django's configuration check:
+
+```bash
+python backend/manage.py check
+```
+
+Record the actual date, branch/commit, command, and result after running the tests on the final submission commit. Do not copy an earlier test result and present it as a fresh run.
+
+The repository's `reports/ml_metrics.md` contains a historical note that a Django test run completed with 32 tests. This is historical project evidence only; it is not confirmation that the current `main` commit passes. The final test counts and outcomes must be filled in after rerunning the commands above.
+
+### End-to-end checks still required
+
+- Authentication and role-based access using the demo accounts.
+- Agent execution through the Django API.
+- Dashboard display of the resulting telemetry/anomaly.
+- Real contract receipt in chain mode (not mock mode).
+- Receipt/commitment verification.
+- n8n webhook delivery.
+- Fresh-clone Docker startup, with PostgreSQL and Anvil supplied separately as documented.
 
 ## 9. Repository layout
 
-See the tree in the template README; our additions: `docs/CONTRACTS.md`, `docs/AGENTS.md`, `docs/SKILL.md`, `reports/`, `tests/`, `backend/config/`, `backend/manage.py`.
+Main project areas:
 
-## 10. Work packages and status
+- `backend/` — Django application, APIs, database models and ML integration.
+- `simulator/`, `protos/`, `grpc_service/` — telemetry simulator and gRPC interface.
+- `agent/`, `mcp_server/` — agent workflow, skills and MCP server.
+- `contracts/` — Solidity contract and Web3 client.
+- `dashboard/` — Streamlit command center.
+- `workflows/` — n8n workflow files.
+- `tests/` — pytest tests.
+- `reports/` — evaluation reports.
+- `docs/` — project contracts and technical documentation.
 
-| Package | Owner | Status |
-|---|---|---|
-| Backend Core & Security | Emna Ghannem | ☑ models + seed ☐ JWT/RBAC ☐ REST ☐ GraphQL+DataLoader ☐ UML class |
-| Data Pipeline & Intelligence | Amina Ben Amor | ☐ simulator ☐ gRPC ☐ ML + P/R/F1 ☐ Celery ☐ SSE |
-| Agent Brain | Eya Ben Ayed | ☐ MCP server ☐ skills + tests ☐ LangGraph loop ☐ UML sequence |
-| Trust Layer & Command Center | Ritej Benissa | ☐ contract ☐ Web3 client ☐ dashboard ☐ n8n ☐ Docker ☐ slides/video |
+## 10. Work packages
 
-## 11. Known limitations / future work
+The following work-package areas are represented in the integrated repository. The table records ownership; it does **not** certify that every requirement has passed acceptance testing.
 
-TODO — fill in near the end (e.g. real zk-SNARK proof, real STEG meter integration, on-chain carbon-credit token).
+| Package | Owner | Integrated code present | Final owner verification |
+|---|---|---|---|
+| Backend Core & Security | Emna Ghannem | Yes | Pending final test and API-flow confirmation |
+| Data Pipeline & Intelligence | Amina Ben Amor | Yes | Pending final gRPC/ML and telemetry-flow confirmation |
+| Agent Brain | Eya Ben Ayed | Yes | Pending final agent/MCP and skills verification |
+| Trust Layer & Command Center | Ritej Benissa | Yes | Pending final contract, dashboard, n8n and Docker verification |
+
+## 11. Known limitations and future work
+
+- The commitment mechanism is salted SHA-256, not a full zk-SNARK/range-proof implementation.
+- PostgreSQL and Anvil are external to the current Docker Compose stack.
+- The agent scoring code includes a fallback/stub path; the active scoring backend should be identified during testing and the demo.
+- The real STEG meter integration and production deployment are outside the demonstrated local setup unless separately configured and verified.
+- Persistent production-grade infrastructure, deployment hardening, and broader integration testing remain future work.
 
 ## License
 
