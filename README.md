@@ -356,11 +356,6 @@ A published live workflow named `SolarSouk-STEG Critical Anomaly Alert` was repo
 Webhook → Prepare Critical Alert → Gmail
 ```
 
-However, a discrepancy was identified between the live workflow and the exported repository file `tunisovereign_n8n_boundary_workflow.json`.
-
-The exported file was reported to contain six nodes with no connections, and its Django endpoint did not match the backend route.
-
-Consequently, the live workflow and exported repository version require alignment and further verification. The exported file should not be treated as proof of a fully verified integration.
 
 ---
 
