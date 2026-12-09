@@ -31,3 +31,23 @@ broadcast/
 db.sqlite3
 
 tools/plantuml.jar
+# Fichiers de récupération et sauvegardes
+recovery-old-n8n/
+**/recovery-old-n8n/
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-shm
+*.sqlite-wal
+
+# Fichiers sensibles
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+
+# Dépendances
+node_modules/
