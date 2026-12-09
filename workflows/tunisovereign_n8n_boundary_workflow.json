@@ -1,87 +1,129 @@
 {
-  "name": "TuniSovereign-AI Natural Boundary Workflow (Open-Meteo Sync & Multi-Channel ZK Audit Alert)",
+  "name": "SolarSouk-STEG - Critical Anomaly Webhook",
   "nodes": [
     {
-      "name": "Daily_06h00_OpenMeteo_Trigger",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "position": [
-        200,
-        200
-      ],
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "hours",
-              "hoursInterval": 6
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "Fetch_Tunisian_Governorate_Weather_ET0",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [
-        440,
-        200
-      ],
-      "parameters": {
-        "url": "https://api.open-meteo.com/v1/forecast?latitude=35.17&longitude=8.83&daily=et0_fao_evapotranspiration,temperature_2m_max&timezone=Africa%2FTunis",
-        "method": "GET"
-      }
-    },
-    {
-      "name": "Forward_External_Context_to_Django_REST",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [
-        680,
-        200
-      ],
-      "parameters": {
-        "url": "http://localhost:8000/api/v1/external-context/",
-        "method": "POST"
-      }
-    },
-    {
-      "name": "Django_Outbound_ZK_Settlement_Webhook",
-      "type": "n8n-nodes-base.webhook",
-      "position": [
-        200,
-        420
-      ],
-      "parameters": {
+        "httpMethod": "POST",
         "path": "tunisovereign-zk-event",
-        "httpMethod": "POST"
-      }
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3a7b4b4d-8f89-4a2e-90d5-7f8a1c000001",
+      "name": "Receive Critical Anomaly",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "a4d3f4b8-8f89-4a2e-90d5-7f8a1c000001"
     },
     {
-      "name": "Critical_Severity_or_Quota_Gate",
-      "type": "n8n-nodes-base.if",
-      "position": [
-        440,
-        420
-      ],
       "parameters": {
         "conditions": {
-          "string": [
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
             {
-              "value1": "={{$json.severity}}",
-              "value2": "CRITICAL"
+              "id": "6a7b4b4d-8f89-4a2e-90d5-7f8a1c000002",
+              "leftValue": "={{ $json.body.severity ?? $json.severity ?? $json.body.anomaly_status ?? $json.anomaly_status }}",
+              "rightValue": "CRITICAL",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
             }
-          ]
-        }
-      }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3a7b4b4d-8f89-4a2e-90d5-7f8a1c000002",
+      "name": "Is Severity CRITICAL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        500,
+        300
+      ]
     },
     {
-      "name": "Dispatch_Darja_Operator_Alert_and_Auditor_ZK_Receipt",
-      "type": "n8n-nodes-base.noOp",
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: true, status: 'critical_event_accepted', severity: ($json.body?.severity ?? $json.severity ?? $json.body?.anomaly_status ?? $json.anomaly_status), node_code: ($json.body?.node_code ?? $json.node_code), anomaly_type: ($json.body?.anomaly_type ?? $json.anomaly_type) } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "3a7b4b4d-8f89-4a2e-90d5-7f8a1c000003",
+      "name": "Acknowledge Critical Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
       "position": [
-        680,
-        420
-      ],
-      "parameters": {}
+        780,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: true, status: 'non_critical_event_ignored', severity: ($json.body?.severity ?? $json.severity ?? $json.body?.anomaly_status ?? $json.anomaly_status) } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "3a7b4b4d-8f89-4a2e-90d5-7f8a1c000004",
+      "name": "Acknowledge Non-Critical Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        780,
+        400
+      ]
     }
   ],
-  "connections": {}
+  "connections": {
+    "Receive Critical Anomaly": {
+      "main": [
+        [
+          {
+            "node": "Is Severity CRITICAL?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Severity CRITICAL?": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Critical Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge Non-Critical Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "6a7b4b4d-8f89-4a2e-90d5-7f8a1c000005",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
 }
